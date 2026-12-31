@@ -1,0 +1,228 @@
+/// Property-based round-trip tests and zero-trap fuzz tests using `std.Tape`
+/// for DHCPv4, DHCPv6, Relay nesting, RFC 3442 classless routes, and RFC 1035 domain lists.
+namespace dhcp_wire
+
+priv fn tape_u8(mut t: std.Tape) -> u8 {
+    t.pick(256u64).to_u8()
+}
+
+priv fn tape_u16(mut t: std.Tape) -> u16 {
+    let hi: u16 = t.pick(256u64).to_u16()
+    let lo: u16 = t.pick(256u64).to_u16()
+    (hi << 8u16) | lo
+}
+
+priv fn tape_u32(mut t: std.Tape) -> u32 {
+    let hi: u32 = tape_u16(mut t).to_u32()
+    let lo: u32 = tape_u16(mut t).to_u32()
+    (hi << 16u32) | lo
+}
+
+priv fn tape_ipv4(mut t: std.Tape) -> Ipv4Addr {
+    Ipv4Addr.from_u32(tape_u32(mut t))
+}
+
+priv fn tape_ipv6(mut t: std.Tape) -> Ipv6Addr {
+    let w0: u64 = tape_u32(mut t).to_u64()
+    let w1: u64 = tape_u32(mut t).to_u64()
+    let w2: u64 = tape_u32(mut t).to_u64()
+    let w3: u64 = tape_u32(mut t).to_u64()
+    Ipv6Addr.from_words((w0 << 32u64) | w1, (w2 << 32u64) | w3)
+}
+
+priv fn tape_ascii(mut t: std.Tape, max_len: u64) -> str {
+    let n: u64 = t.pick(max_len + 1u64)
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        b.push_byte(97u8 + t.pick(26u64).to_u8())
+        i += 1u64
+    }
+    b.into_str_lossy()
+}
+
+priv fn tape_bytes(mut t: std.Tape, max_len: u64) -> Vec<u8> {
+    let n: u64 = t.pick(max_len + 1u64)
+    let out: Vec<u8> = Vec.with_capacity<u8>(n)
+    let i: u64 = 0u64
+    while i < n {
+        out.push(tape_u8(mut t))
+        i += 1u64
+    }
+    out
+}
+
+test "prop_v4_roundtrip_tape" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let op: Opcode = if t.pick(2u64) == 0u64 { .BootRequest } else { .BootReply }
+    let msg: MessageV4 = MessageV4.new(op, tape_u32(mut t))
+    msg.hlen = t.pick(17u64).to_u8()
+    msg.hops = tape_u8(mut t)
+    msg.secs = tape_u16(mut t)
+    msg.flags = FlagsV4.new(tape_u16(mut t))
+    msg.ciaddr = tape_ipv4(mut t)
+    msg.yiaddr = tape_ipv4(mut t)
+    msg.siaddr = tape_ipv4(mut t)
+    msg.giaddr = tape_ipv4(mut t)
+    msg.chaddr = [
+        tape_u8(mut t), tape_u8(mut t), tape_u8(mut t), tape_u8(mut t),
+        tape_u8(mut t), tape_u8(mut t), tape_u8(mut t), tape_u8(mut t),
+        tape_u8(mut t), tape_u8(mut t), tape_u8(mut t), tape_u8(mut t),
+        tape_u8(mut t), tape_u8(mut t), tape_u8(mut t), tape_u8(mut t),
+    ]
+
+    let mt: MessageTypeV4 = MessageTypeV4.from_u8(1u8 + t.pick(9u64).to_u8())
+    let pfx_len: u8 = t.pick(33u64).to_u8()
+    let raw_dest: Ipv4Addr = tape_ipv4(mut t)
+    let oct: [u8; 4] = raw_dest.to_octets()
+    let sig: u64 = if pfx_len == 0u8 { 0u64 } else { (pfx_len.to_u64() + 7u64) / 8u64 }
+    let masked_dest: Ipv4Addr = Ipv4Addr.from_octets(
+        if sig >= 1u64 { oct[0u64] } else { 0u8 },
+        if sig >= 2u64 { oct[1u64] } else { 0u8 },
+        if sig >= 3u64 { oct[2u64] } else { 0u8 },
+        if sig >= 4u64 { oct[3u64] } else { 0u8 },
+    )
+
+    msg.opts = [
+        .SubnetMask(tape_ipv4(mut t)),
+        .Router([tape_ipv4(mut t)]),
+        .DomainNameServer([tape_ipv4(mut t), tape_ipv4(mut t)]),
+        .Hostname(tape_ascii(mut t, 24u64)),
+        .DomainName(tape_ascii(mut t, 24u64)),
+        .AddressLeaseTime(tape_u32(mut t)),
+        .MessageType(mt),
+        .ServerIdentifier(tape_ipv4(mut t)),
+        .ParameterRequestList([1u8, 3u8, 6u8, 15u8, 51u8]),
+        .ClientIdentifier(tape_bytes(mut t, 12u64)),
+        .RelayAgentInformation([
+            .CircuitId(tape_bytes(mut t, 8u64)),
+            .RemoteId(tape_bytes(mut t, 8u64)),
+            .LinkSelection(tape_ipv4(mut t)),
+        ]),
+        .ClasslessStaticRoute([
+            ClasslessRoute {
+                dest: Ipv4Net { addr: masked_dest, prefix_len: pfx_len },
+                gateway: tape_ipv4(mut t),
+            },
+        ]),
+    ]
+
+    let wire: Vec<u8> = encode_v4(msg)?
+    let decoded: MessageV4 = decode_v4(wire.view_of())?
+    assert decoded == msg
+}
+
+test "prop_v6_roundtrip_tape" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let mt_raw: u8 = 1u8 + t.pick(11u64).to_u8()
+    let msg: MessageV6 = MessageV6.new(MessageTypeV6.from_u8(mt_raw), [tape_u8(mut t), tape_u8(mut t), tape_u8(mut t)])
+    let cid: Vec<u8> = Duid.Llt {
+        hw_type: 1u16,
+        time: tape_u32(mut t),
+        link_layer: [tape_u8(mut t), tape_u8(mut t), tape_u8(mut t), tape_u8(mut t), tape_u8(mut t), tape_u8(mut t)],
+    }.to_bytes()
+    let pfx_len: u8 = t.pick(129u64).to_u8()
+    msg.opts = [
+        .ClientId(move cid),
+        .IaNa(IaNa {
+            iaid: tape_u32(mut t),
+            t1: tape_u32(mut t),
+            t2: tape_u32(mut t),
+            opts: [
+                .IaAddr(IaAddr {
+                    addr: tape_ipv6(mut t),
+                    preferred_lifetime: tape_u32(mut t),
+                    valid_lifetime: tape_u32(mut t),
+                    opts: [],
+                }),
+                .StatusCode(StatusCodeV6 {
+                    status: StatusV6.from_u16(t.pick(7u64).to_u16()),
+                    message: tape_ascii(mut t, 20u64),
+                }),
+            ],
+        }),
+        .Oro([23u16, 24u16, tape_u16(mut t)]),
+        .Preference(tape_u8(mut t)),
+        .ElapsedTime(tape_u16(mut t)),
+        .DnsServers([tape_ipv6(mut t)]),
+        .IaPd(IaPd {
+            iaid: tape_u32(mut t),
+            t1: tape_u32(mut t),
+            t2: tape_u32(mut t),
+            opts: [
+                .IaPrefix(IaPrefix {
+                    preferred_lifetime: tape_u32(mut t),
+                    valid_lifetime: tape_u32(mut t),
+                    prefix_len: pfx_len,
+                    prefix: tape_ipv6(mut t),
+                    opts: [],
+                }),
+            ],
+        }),
+    ]
+    let wire: Vec<u8> = encode_v6(msg)?
+    let decoded: MessageV6 = decode_v6(wire.view_of())?
+    assert decoded == msg
+}
+
+test "prop_v6_relay_roundtrip_tape" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let inner: MessageV6 = MessageV6.new(.Solicit, [tape_u8(mut t), tape_u8(mut t), tape_u8(mut t)])
+    inner.opts = [.ElapsedTime(tape_u16(mut t)), .RapidCommit]
+    let relay: RelayMessageV6 = RelayMessageV6 {
+        msg_type: if t.pick(2u64) == 0u64 { .RelayForw } else { .RelayRepl },
+        hop_count: t.pick(8u64).to_u8(),
+        link_addr: tape_ipv6(mut t),
+        peer_addr: tape_ipv6(mut t),
+        opts: [
+            .InterfaceId(tape_bytes(mut t, 8u64)),
+            .RelayMsg(Box.new(PacketV6.ClientServer(move inner))),
+        ],
+    }
+    let wire: Vec<u8> = encode_packet_v6(PacketV6.Relay(relay.clone()))?
+    let decoded: PacketV6 = decode_packet_v6(wire.view_of())?
+    assert decoded == PacketV6.Relay(move relay)
+}
+
+test "prop_v4_fuzz_no_trap" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    // Fuzz raw bytes and magic-cookie-prefixed packets: must return Ok or DhcpError, never trap!
+    let raw: Vec<u8> = tape_bytes(mut t, 320u64)
+    let r1: std.Result<MessageV4, DhcpError> = try decode_v4(raw.view_of())
+    assert r1.is_ok() || r1.is_err()
+
+    // Also fuzz with valid 240-byte header + magic cookie and random option tail
+    let tail: Vec<u8> = tape_bytes(mut t, 96u64)
+    let pkt: std.bytes.Bytes = std.bytes.Bytes.with_capacity(240u64 + tail.len())
+    pkt.push_byte(1u8)
+    pkt.push_byte(1u8)
+    pkt.push_byte(6u8)
+    pkt.push_byte(0u8)
+    let k: u64 = 0u64
+    while k < 232u64 {
+        pkt.push_byte(0u8)
+        k += 1u64
+    }
+    pkt.push_u32_be(V4_MAGIC_COOKIE)
+    pkt.push_bytes(tail.view_of())
+    let r2: std.Result<MessageV4, DhcpError> = try decode_v4(pkt.view_of())
+    assert r2.is_ok() || r2.is_err()
+}
+
+test "prop_v6_fuzz_no_trap" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let raw: Vec<u8> = tape_bytes(mut t, 160u64)
+    let r1: std.Result<PacketV6, DhcpError> = try decode_packet_v6(raw.view_of())
+    let r2: std.Result<Duid, DhcpError> = try Duid.decode(raw.view_of())
+    assert (r1.is_ok() || r1.is_err()) && (r2.is_ok() || r2.is_err())
+}
+
+test "prop_domain_and_classless_fuzz_no_trap" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let raw: Vec<u8> = tape_bytes(mut t, 80u64)
+    let r1: std.Result<Vec<str>, DhcpError> = try decode_domain_list(raw.view_of(), true)
+    let r2: std.Result<Vec<str>, DhcpError> = try decode_domain_list(raw.view_of(), false)
+    let r3: std.Result<DhcpOptionV4, DhcpError> = try decode_option_v4(OPT4_CLASSLESS_STATIC_ROUTE, raw.view_of())
+    let r4: std.Result<DhcpOptionV4, DhcpError> = try decode_option_v4(OPT4_RELAY_AGENT_INFO, raw.view_of())
+    assert (r1.is_ok() || r1.is_err()) && (r2.is_ok() || r2.is_err()) && (r3.is_ok() || r3.is_err()) && (r4.is_ok() || r4.is_err())
+}

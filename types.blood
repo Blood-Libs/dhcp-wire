@@ -1,0 +1,498 @@
+/// Core network address types (`Ipv4Addr`, `Ipv4Net`, `Ipv6Addr`), zero-copy
+/// byte spans, and RFC 1035 DNS wire label codecs shared by DHCPv4 and DHCPv6.
+namespace dhcp_wire
+
+/// Maximum RFC 1035 compression pointer jumps permitted while decoding a single domain name.
+pub const MAX_DNS_JUMPS: u8 = 16u8
+
+/// Maximum total length of a decoded RFC 1035 domain name in octets.
+pub const MAX_DNS_NAME_LEN: u64 = 255u64
+
+/// Zero-copy `[start .. start + len]` window into an external wire buffer.
+@derive(Copy, Eq, Show)
+pub struct ByteSpan {
+    pub start: u64
+    pub len: u64
+}
+
+pub fn ByteSpan.empty() -> ByteSpan {
+    ByteSpan { start: 0u64, len: 0u64 }
+}
+
+@inline(always)
+pub fn ByteSpan.end(s: ByteSpan) -> u64 {
+    s.start + s.len
+}
+
+@inline(always)
+pub fn ByteSpan.is_empty(s: ByteSpan) -> bool {
+    s.len == 0u64
+}
+
+@inline(always)
+pub fn ByteSpan.slice(s: ByteSpan, buf: [u8]) -> [u8] from { buf } {
+    buf[s.start..s.start + s.len]
+}
+
+// ---------------------------------------------------------------------------
+// IPv4 Address & Prefix
+// ---------------------------------------------------------------------------
+
+/// IPv4 address packed in network (big-endian) 32-bit integer order.
+@derive(Copy, Eq, Show)
+pub struct Ipv4Addr {
+    pub bits: u32
+}
+
+pub fn Ipv4Addr.unspecified() -> Ipv4Addr {
+    Ipv4Addr { bits: 0u32 }
+}
+
+pub fn Ipv4Addr.broadcast() -> Ipv4Addr {
+    Ipv4Addr { bits: 0xFFFF_FFFFu32 }
+}
+
+@inline(always)
+pub fn Ipv4Addr.from_u32(v: u32) -> Ipv4Addr {
+    Ipv4Addr { bits: v }
+}
+
+@inline(always)
+pub fn Ipv4Addr.from_octets(a: u8, b: u8, c: u8, d: u8) -> Ipv4Addr {
+    let bits: u32 = (a.to_u32() << 24u32) | (b.to_u32() << 16u32) | (c.to_u32() << 8u32) | d.to_u32()
+    Ipv4Addr { bits }
+}
+
+@inline(always)
+pub fn Ipv4Addr.load_be(buf: [u8], at: u64) -> Ipv4Addr {
+    Ipv4Addr { bits: std.bytes.load_u32_be(buf, at) }
+}
+
+@inline(always)
+pub fn Ipv4Addr.to_u32(ip: Ipv4Addr) -> u32 {
+    ip.bits
+}
+
+@inline(always)
+pub fn Ipv4Addr.to_octets(ip: Ipv4Addr) -> [u8; 4] {
+    [
+        ((ip.bits >> 24u32) & 0xFFu32).to_u8(),
+        ((ip.bits >> 16u32) & 0xFFu32).to_u8(),
+        ((ip.bits >> 8u32) & 0xFFu32).to_u8(),
+        (ip.bits & 0xFFu32).to_u8(),
+    ]
+}
+
+@inline(always)
+pub fn Ipv4Addr.push_be(ip: Ipv4Addr, mut out: std.bytes.Bytes) {
+    out.push_u32_be(ip.bits)
+}
+
+pub fn Ipv4Addr.format(ip: Ipv4Addr) -> str {
+    let o: [u8; 4] = ip.to_octets()
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(15u64)
+    b.push_u64(o[0u64].to_u64())
+    b.push_byte(46u8)
+    b.push_u64(o[1u64].to_u64())
+    b.push_byte(46u8)
+    b.push_u64(o[2u64].to_u64())
+    b.push_byte(46u8)
+    b.push_u64(o[3u64].to_u64())
+    b.into_str_lossy()
+}
+
+/// IPv4 network prefix (`addr / prefix_len`, where `0 <= prefix_len <= 32`).
+@derive(Copy, Eq, Show)
+pub struct Ipv4Net {
+    pub addr: Ipv4Addr
+    pub prefix_len: u8
+}
+
+pub fn Ipv4Net.new(addr: Ipv4Addr, prefix_len: u8) -> Ipv4Net fails { DhcpError } {
+    if prefix_len > 32u8 {
+        fail .InvalidPrefixLength { prefix_len }
+    }
+    Ipv4Net { addr, prefix_len }
+}
+
+/// Number of significant destination octets required on the wire by RFC 3442 (`ceil(prefix_len / 8)`).
+@inline(always)
+pub fn Ipv4Net.significant_octets(net: Ipv4Net) -> u8 {
+    if net.prefix_len == 0u8 {
+        0u8
+    } else {
+        ((net.prefix_len.to_u16() + 7u16) / 8u16).to_u8()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// IPv6 Address
+// ---------------------------------------------------------------------------
+
+/// IPv6 address stored as two big-endian 64-bit words `(hi, lo)`.
+@derive(Copy, Eq, Show)
+pub struct Ipv6Addr {
+    pub hi: u64
+    pub lo: u64
+}
+
+pub fn Ipv6Addr.unspecified() -> Ipv6Addr {
+    Ipv6Addr { hi: 0u64, lo: 0u64 }
+}
+
+@inline(always)
+pub fn Ipv6Addr.from_words(hi: u64, lo: u64) -> Ipv6Addr {
+    Ipv6Addr { hi, lo }
+}
+
+pub fn Ipv6Addr.from_segments(
+    s0: u16,
+    s1: u16,
+    s2: u16,
+    s3: u16,
+    s4: u16,
+    s5: u16,
+    s6: u16,
+    s7: u16,
+) -> Ipv6Addr {
+    let hi: u64 = (s0.to_u64() << 48u64) | (s1.to_u64() << 32u64) | (s2.to_u64() << 16u64) | s3.to_u64()
+    let lo: u64 = (s4.to_u64() << 48u64) | (s5.to_u64() << 32u64) | (s6.to_u64() << 16u64) | s7.to_u64()
+    Ipv6Addr { hi, lo }
+}
+
+@inline(always)
+pub fn Ipv6Addr.load_be(buf: [u8], at: u64) -> Ipv6Addr {
+    Ipv6Addr {
+        hi: std.bytes.load_u64_be(buf, at),
+        lo: std.bytes.load_u64_be(buf, at + 8u64),
+    }
+}
+
+pub fn Ipv6Addr.from_bytes(b: [u8; 16]) -> Ipv6Addr {
+    Ipv6Addr.load_be(b, 0u64)
+}
+
+pub fn Ipv6Addr.to_bytes(ip: Ipv6Addr) -> [u8; 16] {
+    [
+        ((ip.hi >> 56u64) & 0xFFu64).to_u8(),
+        ((ip.hi >> 48u64) & 0xFFu64).to_u8(),
+        ((ip.hi >> 40u64) & 0xFFu64).to_u8(),
+        ((ip.hi >> 32u64) & 0xFFu64).to_u8(),
+        ((ip.hi >> 24u64) & 0xFFu64).to_u8(),
+        ((ip.hi >> 16u64) & 0xFFu64).to_u8(),
+        ((ip.hi >> 8u64) & 0xFFu64).to_u8(),
+        (ip.hi & 0xFFu64).to_u8(),
+        ((ip.lo >> 56u64) & 0xFFu64).to_u8(),
+        ((ip.lo >> 48u64) & 0xFFu64).to_u8(),
+        ((ip.lo >> 40u64) & 0xFFu64).to_u8(),
+        ((ip.lo >> 32u64) & 0xFFu64).to_u8(),
+        ((ip.lo >> 24u64) & 0xFFu64).to_u8(),
+        ((ip.lo >> 16u64) & 0xFFu64).to_u8(),
+        ((ip.lo >> 8u64) & 0xFFu64).to_u8(),
+        (ip.lo & 0xFFu64).to_u8(),
+    ]
+}
+
+@inline(always)
+pub fn Ipv6Addr.push_be(ip: Ipv6Addr, mut out: std.bytes.Bytes) {
+    out.push_u64_be(ip.hi)
+    out.push_u64_be(ip.lo)
+}
+
+@inline(always)
+pub fn Ipv6Addr.is_multicast(ip: Ipv6Addr) -> bool {
+    ((ip.hi >> 56u64) & 0xFFu64) == 0xFFu64
+}
+
+@inline(always)
+priv fn hex_nibble(n: u8) -> u8 {
+    if n < 10u8 { 48u8 + n } else { 87u8 + n }
+}
+
+priv fn push_u16_hex(mut out: std.bytes.Bytes, v: u16) {
+    out.push_byte(hex_nibble(((v >> 12u16) & 0xFu16).to_u8()))
+    out.push_byte(hex_nibble(((v >> 8u16) & 0xFu16).to_u8()))
+    out.push_byte(hex_nibble(((v >> 4u16) & 0xFu16).to_u8()))
+    out.push_byte(hex_nibble((v & 0xFu16).to_u8()))
+}
+
+pub fn Ipv6Addr.format_full(ip: Ipv6Addr) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(39u64)
+    push_u16_hex(mut b, ((ip.hi >> 48u64) & 0xFFFFu64).to_u16())
+    b.push_byte(58u8)
+    push_u16_hex(mut b, ((ip.hi >> 32u64) & 0xFFFFu64).to_u16())
+    b.push_byte(58u8)
+    push_u16_hex(mut b, ((ip.hi >> 16u64) & 0xFFFFu64).to_u16())
+    b.push_byte(58u8)
+    push_u16_hex(mut b, (ip.hi & 0xFFFFu64).to_u16())
+    b.push_byte(58u8)
+    push_u16_hex(mut b, ((ip.lo >> 48u64) & 0xFFFFu64).to_u16())
+    b.push_byte(58u8)
+    push_u16_hex(mut b, ((ip.lo >> 32u64) & 0xFFFFu64).to_u16())
+    b.push_byte(58u8)
+    push_u16_hex(mut b, ((ip.lo >> 16u64) & 0xFFFFu64).to_u16())
+    b.push_byte(58u8)
+    push_u16_hex(mut b, (ip.lo & 0xFFFFu64).to_u16())
+    b.into_str_lossy()
+}
+
+// ---------------------------------------------------------------------------
+// Zero-allocation typed slice iterators
+// ---------------------------------------------------------------------------
+
+/// Zero-allocation iterator over a packed sequence of big-endian IPv4 addresses.
+@derive(Copy, Eq, Show)
+pub struct Ipv4ListIter {
+    pub pos: u64
+    pub end: u64
+}
+
+pub fn Ipv4ListIter.new(start: u64, len: u64, code: u16) -> Ipv4ListIter fails { DhcpError } {
+    if (len % 4u64) != 0u64 {
+        fail .InvalidOptionLength { code, expected: 4u16, got: len.to_u16() }
+    }
+    Ipv4ListIter { pos: start, end: start + len }
+}
+
+@inline(always)
+pub fn Ipv4ListIter.count(it: Ipv4ListIter) -> u64 {
+    (it.end - it.pos) / 4u64
+}
+
+@inline(always)
+pub fn Ipv4ListIter.next(mut it: Ipv4ListIter, buf: [u8]) -> Option<Ipv4Addr> {
+    if it.pos + 4u64 > it.end {
+        return .None
+    }
+    let addr: Ipv4Addr = Ipv4Addr.load_be(buf, it.pos)
+    it.pos += 4u64
+    .Some(addr)
+}
+
+/// Zero-allocation iterator over a packed sequence of big-endian IPv6 addresses.
+@derive(Copy, Eq, Show)
+pub struct Ipv6ListIter {
+    pub pos: u64
+    pub end: u64
+}
+
+pub fn Ipv6ListIter.new(start: u64, len: u64, code: u16) -> Ipv6ListIter fails { DhcpError } {
+    if (len % 16u64) != 0u64 {
+        fail .InvalidOptionLength { code, expected: 16u16, got: len.to_u16() }
+    }
+    Ipv6ListIter { pos: start, end: start + len }
+}
+
+@inline(always)
+pub fn Ipv6ListIter.count(it: Ipv6ListIter) -> u64 {
+    (it.end - it.pos) / 16u64
+}
+
+@inline(always)
+pub fn Ipv6ListIter.next(mut it: Ipv6ListIter, buf: [u8]) -> Option<Ipv6Addr> {
+    if it.pos + 16u64 > it.end {
+        return .None
+    }
+    let addr: Ipv6Addr = Ipv6Addr.load_be(buf, it.pos)
+    it.pos += 16u64
+    .Some(addr)
+}
+
+// ---------------------------------------------------------------------------
+// RFC 1035 DNS Wire Domain Label Codec (used by v4 opt 81/119 and v6 opt 24)
+// ---------------------------------------------------------------------------
+
+/// Zero-allocation validator/stepper over uncompressed RFC 1035 domain lists (RFC 3646 opt 24).
+/// Yields each encoded domain name's `[start..end]` wire span (including the terminating `0x00`).
+@derive(Copy, Eq, Show)
+pub struct DomainListIter {
+    pub pos: u64
+    pub end: u64
+}
+
+pub fn DomainListIter.new(start: u64, len: u64) -> DomainListIter {
+    DomainListIter { pos: start, end: start + len }
+}
+
+/// Advances to the next uncompressed RFC 1035 domain wire span (rejecting pointers/truncation).
+pub fn DomainListIter.next_span(mut it: DomainListIter, buf: [u8]) -> Option<ByteSpan> fails { DhcpError } {
+    if it.pos >= it.end {
+        return .None
+    }
+    let start: u64 = it.pos
+    let cur: u64 = start
+    let wire_len: u64 = 0u64
+    loop {
+        if cur >= it.end {
+            fail .InvalidDomainName { offset: cur }
+        }
+        let tag: u8 = buf[cur]
+        cur += 1u64
+        wire_len += 1u64
+        if tag == 0u8 {
+            if wire_len > MAX_DNS_NAME_LEN {
+                fail .InvalidDomainName { offset: start }
+            }
+            it.pos = cur
+            return .Some(ByteSpan { start, len: cur - start })
+        }
+        if (tag & 0xC0u8) != 0u8 {
+            // Compression pointers are disallowed in uncompressed RFC 3646 / RFC 4704 streams
+            fail .InvalidDomainName { offset: cur - 1u64 }
+        }
+        let label_len: u64 = tag.to_u64()
+        if label_len > 63u64 || cur + label_len > it.end {
+            fail .InvalidDomainName { offset: cur - 1u64 }
+        }
+        // Validate UTF-8 / ASCII label bytes
+        std.bytes.validate_utf8(buf[cur..cur + label_len]) catch {
+            std.Malformed { .. } => fail .InvalidDomainName { offset: cur },
+        }
+        cur += label_len
+        wire_len += label_len
+        if wire_len > MAX_DNS_NAME_LEN {
+            fail .InvalidDomainName { offset: start }
+        }
+    }
+}
+
+/// Decodes a single RFC 1035 domain name starting at `offset` within `buf` (supporting
+/// RFC 1035/3397 compression pointers within `buf`), returning `(dotted_name, next_offset)`.
+pub fn decode_domain_name_at(buf: [u8], offset: u64, allow_pointers: bool) -> (str, u64) fails { DhcpError } {
+    let n: u64 = buf.len()
+    if offset >= n {
+        fail .UnexpectedEof { offset, needed: 1u64 }
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    let cur: u64 = offset
+    let next_after: u64 = offset
+    let jumped: bool = false
+    let jumps: u8 = 0u8
+    let total_wire: u64 = 0u64
+
+    loop {
+        if cur >= n {
+            fail .InvalidDomainName { offset: cur }
+        }
+        let b: u8 = buf[cur]
+        if b == 0u8 {
+            if !jumped {
+                next_after = cur + 1u64
+            }
+            total_wire += 1u64
+            if total_wire > MAX_DNS_NAME_LEN {
+                fail .InvalidDomainName { offset }
+            }
+            break
+        }
+        let top: u8 = b & 0xC0u8
+        if top == 0xC0u8 {
+            if !allow_pointers {
+                fail .InvalidDomainName { offset: cur }
+            }
+            if cur + 1u64 >= n {
+                fail .UnexpectedEof { offset: cur, needed: 2u64 }
+            }
+            let ptr: u64 = (((b & 0x3Fu8).to_u64()) << 8u64) | buf[cur + 1u64].to_u64()
+            if ptr >= n {
+                fail .InvalidDomainName { offset: cur }
+            }
+            if !jumped {
+                next_after = cur + 2u64
+                jumped = true
+            }
+            jumps += 1u8
+            if jumps > MAX_DNS_JUMPS {
+                fail .InvalidDomainName { offset: cur }
+            }
+            cur = ptr
+        } else if top != 0u8 {
+            // Reserved label bits 01 or 10
+            fail .InvalidDomainName { offset: cur }
+        } else {
+            let label_len: u64 = b.to_u64()
+            cur += 1u64
+            if cur + label_len > n {
+                fail .UnexpectedEof { offset: cur, needed: label_len }
+            }
+            total_wire += 1u64 + label_len
+            if total_wire > MAX_DNS_NAME_LEN {
+                fail .InvalidDomainName { offset }
+            }
+            let label: [u8] = buf[cur..cur + label_len]
+            std.bytes.validate_utf8(label) catch {
+                std.Malformed { .. } => fail .InvalidUtf8 { offset: cur },
+            }
+            if !out.is_empty() {
+                out.push_byte(46u8)
+            }
+            out.push_bytes(label)
+            cur += label_len
+        }
+    }
+
+    let s: str = out.into_str() catch {
+        std.Malformed { .. } => fail .InvalidUtf8 { offset },
+    }
+    (s, next_after)
+}
+
+/// Decodes a sequence of RFC 1035 wire domain names (RFC 3397 / RFC 3646).
+pub fn decode_domain_list(buf: [u8], allow_pointers: bool) -> Vec<str> fails { DhcpError } {
+    let names: Vec<str> = []
+    let pos: u64 = 0u64
+    let n: u64 = buf.len()
+    while pos < n {
+        let pair: (str, u64) = decode_domain_name_at(buf, pos, allow_pointers)?
+        names.push(move pair.0)
+        pos = pair.1
+    }
+    names
+}
+
+/// Encodes a dotted domain name (`"example.com"` or `"example.com."` or `""` for root)
+/// into uncompressed RFC 1035 wire labels ending in `0x00`.
+pub fn encode_domain_name_into(name: str, mut out: std.bytes.Bytes) fails { DhcpError } {
+    let n: u64 = name.len()
+    // Strip single trailing dot if present
+    let eff_len: u64 = if n > 0u64 && name.byte(n - 1u64) == 46u8 { n - 1u64 } else { n }
+    if eff_len == 0u64 {
+        out.push_byte(0u8)
+        return ()
+    }
+    let pos: u64 = 0u64
+    let wire_len: u64 = 0u64
+    while pos < eff_len {
+        let start: u64 = pos
+        while pos < eff_len && name.byte(pos) != 46u8 {
+            pos += 1u64
+        }
+        let label_len: u64 = pos - start
+        if label_len == 0u64 || label_len > 63u64 {
+            fail .InvalidDomainName { offset: start }
+        }
+        wire_len += 1u64 + label_len
+        if wire_len + 1u64 > MAX_DNS_NAME_LEN {
+            fail .InvalidDomainName { offset: start }
+        }
+        out.push_byte(label_len.to_u8())
+        out.push_str_range(name, start, label_len)
+        if pos < eff_len && name.byte(pos) == 46u8 {
+            pos += 1u64
+            if pos == eff_len {
+                // Double trailing dot
+                fail .InvalidDomainName { offset: pos - 1u64 }
+            }
+        }
+    }
+    out.push_byte(0u8)
+}
+
+/// Encodes a list of domain names sequentially in RFC 1035 wire format.
+pub fn encode_domain_list_into(names: Vec<str>, mut out: std.bytes.Bytes) fails { DhcpError } {
+    let i: u64 = 0u64
+    while i < names.len() {
+        encode_domain_name_into(names[i], mut out)?
+        i += 1u64
+    }
+}

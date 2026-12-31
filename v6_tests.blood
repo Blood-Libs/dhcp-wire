@@ -1,0 +1,521 @@
+/// Unit tests and zero-allocation `@budget(max_heap_allocs: 0)` proofs for DHCPv6 (`v6.blood`).
+/// Includes canonical wire vectors from `bluecatengineering/dhcproto/src/v6/mod.rs` and RFC 8415.
+namespace dhcp_wire
+
+priv fn v6_bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+test "v6_upstream_solicit_advertise_request_reply_vectors" {
+    // 1. Upstream dhcproto Solicit vector (52 bytes)
+    let solicit: [u8; 52] = [
+        0x01u8, 0x10u8, 0x08u8, 0x74u8,
+        0x00u8, 0x01u8, 0x00u8, 0x0Eu8, 0x00u8, 0x01u8, 0x00u8, 0x01u8, 0x1Cu8, 0x39u8, 0xCFu8, 0x88u8, 0x08u8, 0x00u8, 0x27u8, 0xFEu8, 0x8Fu8, 0x95u8,
+        0x00u8, 0x06u8, 0x00u8, 0x04u8, 0x00u8, 0x17u8, 0x00u8, 0x18u8,
+        0x00u8, 0x08u8, 0x00u8, 0x02u8, 0x00u8, 0x00u8,
+        0x00u8, 0x19u8, 0x00u8, 0x0Cu8, 0x27u8, 0xFEu8, 0x8Fu8, 0x95u8, 0x00u8, 0x00u8, 0x0Eu8, 0x10u8, 0x00u8, 0x00u8, 0x15u8, 0x18u8,
+    ]
+    let sm: MessageV6 = decode_v6(solicit)?
+    assert sm.msg_type == .Solicit
+    assert sm.xid_u32() == 0x100874u32
+    assert sm.opts.len() == 4u64
+    assert v6_bytes_eq(solicit, encode_v6(sm)?.view_of())
+
+    // 2. Upstream dhcproto Advertise vector (85 bytes)
+    let advertise: [u8; 85] = [
+        0x02u8, 0x10u8, 0x08u8, 0x74u8,
+        0x00u8, 0x19u8, 0x00u8, 0x29u8, 0x27u8, 0xFEu8, 0x8Fu8, 0x95u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x00u8, 0x1Au8, 0x00u8, 0x19u8, 0x00u8, 0x00u8, 0x11u8, 0x94u8, 0x00u8, 0x00u8, 0x1Cu8, 0x20u8, 0x40u8,
+        0x20u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0xFEu8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x00u8, 0x01u8, 0x00u8, 0x0Eu8, 0x00u8, 0x01u8, 0x00u8, 0x01u8, 0x1Cu8, 0x39u8, 0xCFu8, 0x88u8, 0x08u8, 0x00u8, 0x27u8, 0xFEu8, 0x8Fu8, 0x95u8,
+        0x00u8, 0x02u8, 0x00u8, 0x0Eu8, 0x00u8, 0x01u8, 0x00u8, 0x01u8, 0x1Cu8, 0x38u8, 0x25u8, 0xE8u8, 0x08u8, 0x00u8, 0x27u8, 0xD4u8, 0x10u8, 0xBBu8,
+    ]
+    let am: MessageV6 = decode_v6(advertise)?
+    assert am.msg_type == .Advertise
+    assert am.opts.len() == 3u64
+    assert v6_bytes_eq(advertise, encode_v6(am)?.view_of())
+
+    // 3. Upstream dhcproto Request vector (99 bytes)
+    let request: [u8; 99] = [
+        0x03u8, 0x49u8, 0x17u8, 0x4Eu8,
+        0x00u8, 0x01u8, 0x00u8, 0x0Eu8, 0x00u8, 0x01u8, 0x00u8, 0x01u8, 0x1Cu8, 0x39u8, 0xCFu8, 0x88u8, 0x08u8, 0x00u8, 0x27u8, 0xFEu8, 0x8Fu8, 0x95u8,
+        0x00u8, 0x02u8, 0x00u8, 0x0Eu8, 0x00u8, 0x01u8, 0x00u8, 0x01u8, 0x1Cu8, 0x38u8, 0x25u8, 0xE8u8, 0x08u8, 0x00u8, 0x27u8, 0xD4u8, 0x10u8, 0xBBu8,
+        0x00u8, 0x06u8, 0x00u8, 0x04u8, 0x00u8, 0x17u8, 0x00u8, 0x18u8,
+        0x00u8, 0x08u8, 0x00u8, 0x02u8, 0x00u8, 0x00u8,
+        0x00u8, 0x19u8, 0x00u8, 0x29u8, 0x27u8, 0xFEu8, 0x8Fu8, 0x95u8, 0x00u8, 0x00u8, 0x0Eu8, 0x10u8, 0x00u8, 0x00u8, 0x15u8, 0x18u8,
+        0x00u8, 0x1Au8, 0x00u8, 0x19u8, 0x00u8, 0x00u8, 0x1Cu8, 0x20u8, 0x00u8, 0x00u8, 0x1Du8, 0x4Cu8, 0x40u8,
+        0x20u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0xFEu8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+    ]
+    let rm: MessageV6 = decode_v6(request)?
+    assert rm.msg_type == .Request
+    assert rm.xid_u32() == 0x49174Eu32
+    assert v6_bytes_eq(request, encode_v6(rm)?.view_of())
+
+    // 4. Upstream dhcproto Reply vector (85 bytes)
+    let reply: [u8; 85] = [
+        0x07u8, 0x49u8, 0x17u8, 0x4Eu8,
+        0x00u8, 0x19u8, 0x00u8, 0x29u8, 0x27u8, 0xFEu8, 0x8Fu8, 0x95u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x00u8, 0x1Au8, 0x00u8, 0x19u8, 0x00u8, 0x00u8, 0x11u8, 0x94u8, 0x00u8, 0x00u8, 0x1Cu8, 0x20u8, 0x40u8,
+        0x20u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0xFEu8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x00u8, 0x01u8, 0x00u8, 0x0Eu8, 0x00u8, 0x01u8, 0x00u8, 0x01u8, 0x1Cu8, 0x39u8, 0xCFu8, 0x88u8, 0x08u8, 0x00u8, 0x27u8, 0xFEu8, 0x8Fu8, 0x95u8,
+        0x00u8, 0x02u8, 0x00u8, 0x0Eu8, 0x00u8, 0x01u8, 0x00u8, 0x01u8, 0x1Cu8, 0x38u8, 0x25u8, 0xE8u8, 0x08u8, 0x00u8, 0x27u8, 0xD4u8, 0x10u8, 0xBBu8,
+    ]
+    let pm: MessageV6 = decode_v6(reply)?
+    assert pm.msg_type == .Reply
+    assert v6_bytes_eq(reply, encode_v6(pm)?.view_of())
+}
+
+test "v6_duids_llt_en_ll_uuid_and_unknown" {
+    let llt: Duid = .Llt { hw_type: 1u16, time: 0x1C39_CF88u32, link_layer: [0x08u8, 0x00u8, 0x27u8, 0xFEu8, 0x8Fu8, 0x95u8] }
+    let en: Duid = .En { enterprise_num: 32473u32, id: [0xDEu8, 0xADu8, 0xBEu8, 0xEFu8] }
+    let ll: Duid = .Ll { hw_type: 1u16, link_layer: [0xAAu8, 0xBBu8, 0xCCu8, 0xDDu8, 0xEEu8, 0xFFu8] }
+    let uuid: Duid = .Uuid([1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8])
+    let unk: Duid = .Unknown { duid_type: 99u16, data: [0xABu8, 0xCDu8] }
+
+    assert Duid.decode(llt.to_bytes().view_of())? == llt
+    assert Duid.decode(en.to_bytes().view_of())? == en
+    assert Duid.decode(ll.to_bytes().view_of())? == ll
+    assert Duid.decode(uuid.to_bytes().view_of())? == uuid
+    assert Duid.decode(unk.to_bytes().view_of())? == unk
+
+    // Reject malformed UUID DUID (wrong length)
+    let bad_uuid: [u8; 6] = [0x00u8, 0x04u8, 1u8, 2u8, 3u8, 4u8]
+    let err_ok: bool = try {
+        let _ = Duid.decode(bad_uuid)?
+        false
+    } catch {
+        DhcpError.InvalidDuid { .. } => true,
+        _ => ?,
+    }
+    assert err_ok
+}
+
+test "v6_all_options_iana_iata_iapd_dns_domain_list_roundtrip" {
+    let addr1: Ipv6Addr = Ipv6Addr.from_segments(0x2001u16, 0x0DB8u16, 0x0001u16, 0x0000u16, 0u16, 0u16, 0u16, 0x0042u16)
+    let addr2: Ipv6Addr = Ipv6Addr.from_segments(0x2001u16, 0x0DB8u16, 0x0002u16, 0x0000u16, 0u16, 0u16, 0u16, 0x0099u16)
+    let dns1: Ipv6Addr = Ipv6Addr.from_segments(0x2606u16, 0x4700u16, 0x4700u16, 0u16, 0u16, 0u16, 0u16, 0x1111u16)
+    let dns2: Ipv6Addr = Ipv6Addr.from_segments(0x2001u16, 0x4860u16, 0x4860u16, 0u16, 0u16, 0u16, 0u16, 0x8888u16)
+    let pfx: Ipv6Addr = Ipv6Addr.from_segments(0x2001u16, 0x0DB8u16, 0xAC10u16, 0u16, 0u16, 0u16, 0u16, 0u16)
+
+    assert addr1.format_full() == "2001:0db8:0001:0000:0000:0000:0000:0042"
+    assert !addr1.is_multicast()
+    assert Ipv6Addr.from_segments(0xFF02u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0x0001u16, 0x0002u16).is_multicast()
+
+    let cid: Vec<u8> = Duid.Llt { hw_type: 1u16, time: 100u32, link_layer: [1u8, 2u8, 3u8, 4u8, 5u8, 6u8] }.to_bytes()
+    let sid: Vec<u8> = Duid.En { enterprise_num: 9u32, id: [0x99u8, 0x88u8] }.to_bytes()
+
+    let msg: MessageV6 = MessageV6.new(.Reply, [0xABu8, 0xCDu8, 0xEFu8])
+    msg.opts = [
+        .ClientId(move cid),
+        .ServerId(move sid),
+        .IaNa(IaNa {
+            iaid: 0x0102_0304u32,
+            t1: 1800u32,
+            t2: 2880u32,
+            opts: [
+                .IaAddr(IaAddr {
+                    addr: addr1,
+                    preferred_lifetime: 3600u32,
+                    valid_lifetime: 7200u32,
+                    opts: [.StatusCode(StatusCodeV6 { status: .Success, message: "assigned" })],
+                }),
+                .StatusCode(StatusCodeV6 { status: .Success, message: "" }),
+            ],
+        }),
+        .IaTa(IaTa {
+            iaid: 0x5566_7788u32,
+            opts: [
+                .IaAddr(IaAddr {
+                    addr: addr2,
+                    preferred_lifetime: 600u32,
+                    valid_lifetime: 1200u32,
+                    opts: [],
+                }),
+            ],
+        }),
+        .Oro([OPT6_DNS_SERVERS, OPT6_DOMAIN_LIST, OPT6_SOL_MAX_RT]),
+        .Preference(255u8),
+        .ElapsedTime(125u16),
+        .ServerUnicast(dns1),
+        .StatusCode(StatusCodeV6 { status: .Success, message: "all good" }),
+        .RapidCommit,
+        .InterfaceId(std.bytes.of_str("eth0.100")),
+        .ReconfMsg(.Renew),
+        .ReconfAccept,
+        .DnsServers([dns1, dns2]),
+        .DomainList(["corp.example.net", "lab.internal"]),
+        .IaPd(IaPd {
+            iaid: 0x9988_7766u32,
+            t1: 900u32,
+            t2: 1440u32,
+            opts: [
+                .IaPrefix(IaPrefix {
+                    preferred_lifetime: 1800u32,
+                    valid_lifetime: 3600u32,
+                    prefix_len: 56u8,
+                    prefix: pfx,
+                    opts: [],
+                }),
+            ],
+        }),
+        .InfoRefreshTime(86400u32),
+        .SolMaxRt(3600u32),
+        .InfMaxRt(3600u32),
+        .Unknown { code: 65000u16, data: [0xCAu8, 0xFEu8] },
+    ]
+
+    let wire: Vec<u8> = encode_v6(msg)?
+    let decoded: MessageV6 = decode_v6(wire.view_of())?
+    assert decoded == msg
+}
+
+test "v6_relay_forw_and_relay_repl_nested_roundtrip" {
+    let inner_msg: MessageV6 = MessageV6.new(.Solicit, [0x11u8, 0x22u8, 0x33u8])
+    inner_msg.opts = [
+        .ClientId(Duid.Ll { hw_type: 1u16, link_layer: [0x02u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8] }.to_bytes()),
+        .ElapsedTime(42u16),
+    ]
+    let hop0: RelayMessageV6 = RelayMessageV6 {
+        msg_type: .RelayForw,
+        hop_count: 0u8,
+        link_addr: Ipv6Addr.from_segments(0x2001u16, 0x0DB8u16, 0x0010u16, 0u16, 0u16, 0u16, 0u16, 0x0001u16),
+        peer_addr: Ipv6Addr.from_segments(0xFE80u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0x00AAu16),
+        opts: [
+            .InterfaceId([0x00u8, 0x01u8, 0x02u8, 0x03u8]),
+            .RelayMsg(Box.new(PacketV6.ClientServer(move inner_msg))),
+        ],
+    }
+    let hop1: RelayMessageV6 = RelayMessageV6 {
+        msg_type: .RelayForw,
+        hop_count: 1u8,
+        link_addr: Ipv6Addr.from_segments(0x2001u16, 0x0DB8u16, 0x0020u16, 0u16, 0u16, 0u16, 0u16, 0x0001u16),
+        peer_addr: Ipv6Addr.from_segments(0x2001u16, 0x0DB8u16, 0x0010u16, 0u16, 0u16, 0u16, 0u16, 0x0001u16),
+        opts: [
+            .RelayMsg(Box.new(PacketV6.Relay(move hop0))),
+        ],
+    }
+    let wire: Vec<u8> = encode_packet_v6(PacketV6.Relay(hop1.clone()))?
+    let decoded_relay: RelayMessageV6 = decode_relay_v6(wire.view_of())?
+    assert decoded_relay == hop1
+    let decoded_pkt: PacketV6 = decode_packet_v6(wire.view_of())?
+    assert decoded_pkt == PacketV6.Relay(move hop1)
+}
+
+priv fn make_nested_relay(hops: u8) -> Vec<u8> {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    buf.push_byte(1u8) // Solicit
+    buf.push_byte(0u8)
+    buf.push_byte(0u8)
+    buf.push_byte(1u8)
+    let k: u8 = 0u8
+    while k < hops {
+        let inner: Vec<u8> = buf.into_vec()
+        let next: std.bytes.Bytes = std.bytes.Bytes.with_capacity(38u64 + inner.len())
+        next.push_byte(12u8) // RelayForw
+        next.push_byte(k)
+        Ipv6Addr.unspecified().push_be(mut next)
+        Ipv6Addr.unspecified().push_be(mut next)
+        next.push_u16_be(OPT6_RELAY_MSG)
+        next.push_u16_be(inner.len().to_u16())
+        next.push_bytes(inner.view_of())
+        buf = move next
+        k += 1u8
+    }
+    buf.into_vec()
+}
+
+test "v6_relay_max_depth_limit_16" {
+    let ok16: Vec<u8> = make_nested_relay(16u8)
+    let pkt16: PacketV6 = decode_packet_v6(ok16.view_of())?
+    assert pkt16 is .Relay(_)
+
+    let bad17: Vec<u8> = make_nested_relay(17u8)
+    let depth_err: bool = try {
+        let _ = decode_packet_v6(bad17.view_of())?
+        false
+    } catch {
+        DhcpError.DepthLimitExceeded { max_depth: 16u8 } => true,
+        _ => ?,
+    }
+    assert depth_err
+}
+
+test "v6_all_message_types_and_status_codes" {
+    let m: u8 = 1u8
+    while m <= 21u8 {
+        let mt: MessageTypeV6 = MessageTypeV6.from_u8(m)
+        assert mt.to_u8() == m
+        assert mt.is_relay() == (m == 12u8 || m == 13u8)
+        m += 1u8
+    }
+    assert MessageTypeV6.from_u8(99u8) == .Unknown(99u8)
+
+    let s: u16 = 0u16
+    while s <= 22u16 {
+        let st: StatusV6 = StatusV6.from_u16(s)
+        assert st.to_u16() == s
+        s += 1u16
+    }
+    assert StatusV6.from_u16(777u16) == .Unknown(777u16)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn v6_relay_zero_alloc_walk(pkt: [u8]) -> u64 fails { DhcpError } {
+    let rh: RelayHeaderV6 = parse_relay_header_v6(pkt)?
+    let acc: u64 = rh.hop_count.to_u64() ^ rh.link_addr.hi ^ rh.peer_addr.lo
+    let it: OptionIterV6 = OptionIterV6.from_relay_packet(pkt)?
+    loop {
+        let .Some(opt) = it.next(pkt)? else { break }
+        acc ^= opt.code.to_u64() ^ opt.val_len.to_u64()
+        if opt.code == OPT6_RELAY_MSG {
+            let inner: [u8] = opt.value(pkt)
+            let ih: HeaderV6 = parse_header_v6(inner)?
+            acc ^= ih.msg_type.to_u8().to_u64() ^ ih.xid_u32().to_u64()
+        }
+    }
+    acc
+}
+
+test "v6_relay_zero_alloc_streaming_budget_proof" {
+    let inner: MessageV6 = MessageV6.new(.Reply, [0xAAu8, 0xBBu8, 0xCCu8])
+    inner.opts = [.Preference(128u8), .RapidCommit]
+    let relay: RelayMessageV6 = RelayMessageV6 {
+        msg_type: .RelayRepl,
+        hop_count: 1u8,
+        link_addr: Ipv6Addr.from_segments(0x2001u16, 0x0DB8u16, 1u16, 0u16, 0u16, 0u16, 0u16, 1u16),
+        peer_addr: Ipv6Addr.from_segments(0xFE80u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 2u16),
+        opts: [.InterfaceId([1u8, 2u8]), .RelayMsg(Box.new(PacketV6.ClientServer(move inner)))],
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+    encode_relay_v6_into(relay, mut out)?
+    let acc: u64 = v6_relay_zero_alloc_walk(out.view_of())?
+    assert acc != 0u64
+}
+
+test "v6_encode_into_buffer_reuse" {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+    let m1: MessageV6 = MessageV6.new(.Solicit, [1u8, 2u8, 3u8])
+    m1.opts = [.ElapsedTime(10u16), .Oro([23u16, 24u16])]
+    encode_v6_into(m1, mut buf)?
+    assert decode_v6(buf.view_of())? == m1
+
+    buf.clear()
+    let m2: MessageV6 = MessageV6.new(.InformationRequest, [4u8, 5u8, 6u8])
+    m2.opts = [.Oro([23u16])]
+    encode_v6_into(m2, mut buf)?
+    assert decode_v6(buf.view_of())? == m2
+}
+
+test "v6_error_handling_matrix" {
+    // 1. Short message
+    let short_err: bool = try {
+        let _ = decode_v6([1u8, 2u8])?
+        false
+    } catch {
+        DhcpError.UnexpectedEof { .. } => true,
+        _ => ?,
+    }
+    assert short_err
+
+    // 2. Relay passed to decode_v6 fails InvalidRelayMessage
+    let relay_hdr: std.bytes.Bytes = std.bytes.Bytes.with_capacity(34u64)
+    relay_hdr.push_byte(12u8)
+    relay_hdr.push_byte(0u8)
+    Ipv6Addr.unspecified().push_be(mut relay_hdr)
+    Ipv6Addr.unspecified().push_be(mut relay_hdr)
+    let relay_v6_err: bool = try {
+        let _ = decode_v6(relay_hdr.view_of())?
+        false
+    } catch {
+        DhcpError.InvalidRelayMessage { msg_type: 12u8 } => true,
+        _ => ?,
+    }
+    assert relay_v6_err
+
+    // 3. Non-relay passed to decode_relay_v6 fails InvalidRelayMessage
+    let non_relay_err: bool = try {
+        let _ = decode_relay_v6(relay_hdr.view_of())?
+        let mut_hdr: Vec<u8> = relay_hdr.into_vec()
+        mut_hdr[0u64] = 1u8
+        let _ = decode_relay_v6(mut_hdr.view_of())?
+        false
+    } catch {
+        DhcpError.InvalidRelayMessage { msg_type: 1u8 } => true,
+        _ => ?,
+    }
+    assert non_relay_err
+
+    // 4. Odd-length ORO (3 bytes)
+    let bad_oro: [u8; 11] = [1u8, 0u8, 0u8, 1u8, 0u8, 6u8, 0u8, 3u8, 0u8, 23u8, 0u8]
+    let oro_err: bool = try {
+        let _ = decode_v6(bad_oro)?
+        false
+    } catch {
+        DhcpError.InvalidOptionLength { code: 6u16, .. } => true,
+        _ => ?,
+    }
+    assert oro_err
+
+    // 5. Invalid prefix_len = 129 in IAPrefix
+    let bad_pfx: std.bytes.Bytes = std.bytes.Bytes.new()
+    bad_pfx.push_byte(7u8)
+    bad_pfx.push_byte(0u8)
+    bad_pfx.push_byte(0u8)
+    bad_pfx.push_byte(1u8)
+    bad_pfx.push_u16_be(OPT6_IA_PREFIX)
+    bad_pfx.push_u16_be(25u16)
+    bad_pfx.push_u32_be(100u32)
+    bad_pfx.push_u32_be(200u32)
+    bad_pfx.push_byte(129u8)
+    Ipv6Addr.unspecified().push_be(mut bad_pfx)
+    let pfx_err: bool = try {
+        let _ = decode_v6(bad_pfx.view_of())?
+        false
+    } catch {
+        DhcpError.InvalidPrefixLength { prefix_len: 129u8 } => true,
+        _ => ?,
+    }
+    assert pfx_err
+
+    // 6. Invalid UTF-8 in StatusCode message
+    let bad_utf8: [u8; 12] = [7u8, 0u8, 0u8, 1u8, 0u8, 13u8, 0u8, 4u8, 0u8, 0u8, 0xFFu8, 0xFEu8]
+    let utf8_err: bool = try {
+        let _ = decode_v6(bad_utf8)?
+        false
+    } catch {
+        DhcpError.InvalidUtf8 { .. } => true,
+        _ => ?,
+    }
+    assert utf8_err
+}
+
+@budget(max_heap_allocs: 0)
+priv fn v6_zero_alloc_walk(pkt: [u8]) -> u64 fails { DhcpError } {
+    let hdr: HeaderV6 = parse_header_v6(pkt)?
+    let acc: u64 = hdr.msg_type.to_u8().to_u64() ^ hdr.xid_u32().to_u64()
+    let it: OptionIterV6 = OptionIterV6.from_packet(pkt)?
+    loop {
+        let .Some(opt) = it.next(pkt)? else { break }
+        acc ^= opt.code.to_u64()
+        match opt.code {
+            1u16 | 2u16 => {
+                let dv: DuidView = opt.as_duid_view(pkt)?
+                match dv {
+                    .Llt { hw_type, time, link_layer } => acc ^= hw_type.to_u64() ^ time.to_u64() ^ link_layer.len,
+                    .En { enterprise_num, id } => acc ^= enterprise_num.to_u64() ^ id.len,
+                    .Ll { hw_type, link_layer } => acc ^= hw_type.to_u64() ^ link_layer.len,
+                    .Uuid { uuid_span } => acc ^= uuid_span.len,
+                    .Unknown { duid_type, data } => acc ^= duid_type.to_u64() ^ data.len,
+                }
+            },
+            3u16 => {
+                let ia: IaHeaderView = opt.as_ia_header_view(pkt)?
+                acc ^= ia.iaid.to_u64() ^ ia.t1.to_u64() ^ ia.t2.to_u64()
+                let sit: OptionIterV6 = ia.sub_options()
+                loop {
+                    let .Some(sub) = sit.next(pkt)? else { break }
+                    if sub.code == OPT6_IA_ADDR {
+                        let av: IaAddrView = sub.as_ia_addr_view(pkt)?
+                        acc ^= av.addr.hi ^ av.addr.lo ^ av.preferred_lifetime.to_u64() ^ av.valid_lifetime.to_u64()
+                    } else if sub.code == OPT6_STATUS_CODE {
+                        let sv: StatusCodeView = sub.as_status_code_view(pkt)?
+                        acc ^= sv.status.to_u16().to_u64() ^ sv.message_span.len
+                    }
+                }
+            },
+            6u16 => {
+                let oit: OroIter = opt.as_oro_iter()?
+                loop {
+                    let .Some(c) = oit.next(pkt) else { break }
+                    acc ^= c.to_u64()
+                }
+            },
+            7u16 => acc ^= opt.as_preference(pkt)?.to_u64(),
+            8u16 => acc ^= opt.as_elapsed_time(pkt)?.to_u64(),
+            13u16 => {
+                let sv: StatusCodeView = opt.as_status_code_view(pkt)?
+                acc ^= sv.status.to_u16().to_u64() ^ sv.message_span.len
+            },
+            14u16 => acc ^= 14u64,
+            23u16 => {
+                let dit: Ipv6ListIter = opt.as_dns_servers_iter()?
+                loop {
+                    let .Some(ip) = dit.next(pkt) else { break }
+                    acc ^= ip.hi ^ ip.lo
+                }
+            },
+            24u16 => {
+                let dlit: DomainListIter = opt.as_domain_list_iter()
+                loop {
+                    let .Some(sp) = dlit.next_span(pkt)? else { break }
+                    acc ^= sp.len
+                }
+            },
+            25u16 => {
+                let pd: IaHeaderView = opt.as_ia_header_view(pkt)?
+                acc ^= pd.iaid.to_u64()
+                let sit: OptionIterV6 = pd.sub_options()
+                loop {
+                    let .Some(sub) = sit.next(pkt)? else { break }
+                    if sub.code == OPT6_IA_PREFIX {
+                        let pv: IaPrefixView = sub.as_ia_prefix_view(pkt)?
+                        acc ^= pv.prefix.hi ^ pv.prefix.lo ^ pv.prefix_len.to_u64()
+                    }
+                }
+            },
+            _ => acc ^= opt.val_len.to_u64(),
+        }
+    }
+    acc
+}
+
+test "v6_zero_alloc_streaming_budget_proof" {
+    let msg: MessageV6 = MessageV6.new(.Reply, [0x12u8, 0x34u8, 0x56u8])
+    msg.opts = [
+        .ClientId(Duid.Llt { hw_type: 1u16, time: 999u32, link_layer: [1u8, 2u8, 3u8, 4u8, 5u8, 6u8] }.to_bytes()),
+        .ServerId(Duid.En { enterprise_num: 12345u32, id: [9u8, 8u8, 7u8] }.to_bytes()),
+        .IaNa(IaNa {
+            iaid: 42u32,
+            t1: 600u32,
+            t2: 1200u32,
+            opts: [
+                .IaAddr(IaAddr {
+                    addr: Ipv6Addr.from_segments(0x2001u16, 0x0DB8u16, 0u16, 0u16, 0u16, 0u16, 0u16, 1u16),
+                    preferred_lifetime: 1800u32,
+                    valid_lifetime: 3600u32,
+                    opts: [],
+                }),
+                .StatusCode(StatusCodeV6 { status: .Success, message: "ok" }),
+            ],
+        }),
+        .Oro([23u16, 24u16]),
+        .Preference(200u8),
+        .ElapsedTime(50u16),
+        .RapidCommit,
+        .DnsServers([Ipv6Addr.from_segments(0x2606u16, 0x4700u16, 0x4700u16, 0u16, 0u16, 0u16, 0u16, 0x1111u16)]),
+        .DomainList(["example.com", "corp.local"]),
+        .IaPd(IaPd {
+            iaid: 77u32,
+            t1: 300u32,
+            t2: 600u32,
+            opts: [
+                .IaPrefix(IaPrefix {
+                    preferred_lifetime: 900u32,
+                    valid_lifetime: 1800u32,
+                    prefix_len: 60u8,
+                    prefix: Ipv6Addr.from_segments(0x2001u16, 0x0DB8u16, 0x1200u16, 0u16, 0u16, 0u16, 0u16, 0u16),
+                    opts: [],
+                }),
+            ],
+        }),
+    ]
+    let wire: Vec<u8> = encode_v6(msg)?
+    let acc: u64 = v6_zero_alloc_walk(wire.view_of())?
+    assert acc != 0u64
+}

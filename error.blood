@@ -1,0 +1,40 @@
+/// Error taxonomy for DHCPv4 and DHCPv6 wire decoding and encoding.
+///
+/// All variants are `@derive(Copy, Eq, Show)` and allocate zero heap memory so
+/// zero-allocation streaming iterators and `@budget(max_heap_allocs: 0)` proofs
+/// remain strictly allocation-free on both success and error paths.
+namespace dhcp_wire
+
+@derive(Copy, Eq, Show)
+pub enum DhcpError {
+    /// Input buffer ended before the required number of bytes were available.
+    UnexpectedEof { offset: u64, needed: u64 },
+    /// DHCPv4 magic cookie at bytes `[236..240]` did not equal `0x63825363`.
+    InvalidMagicCookie { got: u32 },
+    /// DHCPv4 BOOTP `op` byte was outside valid values (`1` or `2`).
+    InvalidOpcode { raw: u8 },
+    /// DHCPv4 hardware address length `hlen` exceeded the fixed 16-byte `chaddr` field.
+    InvalidHlen { hlen: u8 },
+    /// Option length violated the RFC fixed-length or alignment requirement.
+    InvalidOptionLength { code: u16, expected: u16, got: u16 },
+    /// String option payload was not valid UTF-8.
+    InvalidUtf8 { offset: u64 },
+    /// Boolean option byte was neither `0` nor `1`.
+    InvalidBool { raw: u8 },
+    /// CIDR prefix length exceeded 32 (IPv4) or 128 (IPv6).
+    InvalidPrefixLength { prefix_len: u8 },
+    /// RFC 1035 wire domain name label or pointer was malformed or cyclic.
+    InvalidDomainName { offset: u64 },
+    /// Expected a DHCPv6 Relay-Forw (12) or Relay-Repl (13) message type, or vice versa.
+    InvalidRelayMessage { msg_type: u8 },
+    /// Nested DHCPv6 `RelayMsg` (option 9) or option container exceeded `V6_MAX_DEPTH`.
+    DepthLimitExceeded { max_depth: u8 },
+    /// Encoded option payload exceeded the protocol's length field maximum.
+    OptionTooLarge { code: u16, len: u64 },
+    /// Fixed header field (`chaddr`, `sname`, `file`) exceeded its RFC byte limit.
+    FieldTooLarge { max_len: u64, got: u64 },
+    /// Malformed DUID payload in DHCPv6 ClientId / ServerId.
+    InvalidDuid { offset: u64 },
+    /// Unconsumed trailing bytes remained after decoding a complete message.
+    TrailingBytes { remaining: u64 },
+}

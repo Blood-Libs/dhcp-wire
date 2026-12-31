@@ -1,0 +1,635 @@
+/// Unit tests and zero-allocation `@budget(max_heap_allocs: 0)` proofs for DHCPv4 (`v4.blood`).
+/// Includes canonical wire vectors from `bluecatengineering/dhcproto/src/v4/mod.rs` and RFCs 2131/2132/3046/3396/3442/4702.
+namespace dhcp_wire
+
+priv fn v4_bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+/// Builds a canonical 240-byte header + magic cookie + options tail.
+priv fn build_v4_pkt(
+    op: u8,
+    htype: u8,
+    hlen: u8,
+    hops: u8,
+    xid: u32,
+    secs: u16,
+    flags: u16,
+    ciaddr: Ipv4Addr,
+    yiaddr: Ipv4Addr,
+    siaddr: Ipv4Addr,
+    giaddr: Ipv4Addr,
+    mac: [u8],
+    opts: [u8],
+) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(240u64 + opts.len())
+    b.push_byte(op)
+    b.push_byte(htype)
+    b.push_byte(hlen)
+    b.push_byte(hops)
+    b.push_u32_be(xid)
+    b.push_u16_be(secs)
+    b.push_u16_be(flags)
+    ciaddr.push_be(mut b)
+    yiaddr.push_be(mut b)
+    siaddr.push_be(mut b)
+    giaddr.push_be(mut b)
+    b.push_bytes(mac)
+    let pad_ch: u64 = 16u64 - mac.len()
+    let i: u64 = 0u64
+    while i < pad_ch {
+        b.push_byte(0u8)
+        i += 1u64
+    }
+    // 64 sname + 128 file = 192 zero bytes
+    let z: u64 = 0u64
+    while z < 192u64 {
+        b.push_byte(0u8)
+        z += 1u64
+    }
+    b.push_u32_be(V4_MAGIC_COOKIE)
+    b.push_bytes(opts)
+    b.into_vec()
+}
+
+test "v4_upstream_discover_and_offer_vectors" {
+    // Upstream dhcproto Discover vector (xid=0xa6805674, broadcast, mac=de:ad:c0:de:ca:fe)
+    let discover_opts: [u8; 16] = [
+        53u8, 1u8, 1u8,
+        55u8, 4u8, 1u8, 3u8, 6u8, 15u8,
+        51u8, 4u8, 0u8, 0u8, 0u8, 1u8,
+        255u8,
+    ]
+    let discover_mac: [u8; 6] = [0xDEu8, 0xADu8, 0xC0u8, 0xDEu8, 0xCAu8, 0xFEu8]
+    let discover: Vec<u8> = build_v4_pkt(
+        1u8, 1u8, 6u8, 0u8, 0xA680_5674u32, 0u16, 0x8000u16,
+        Ipv4Addr.unspecified(), Ipv4Addr.unspecified(), Ipv4Addr.unspecified(), Ipv4Addr.unspecified(),
+        discover_mac, discover_opts,
+    )
+    let msg: MessageV4 = decode_v4(discover.view_of())?
+    assert msg.op == .BootRequest
+    assert msg.htype == .Ethernet
+    assert msg.hlen == 6u8
+    assert msg.xid == 0xA680_5674u32
+    assert msg.flags.is_broadcast()
+    assert msg.message_type() == .Some(.Discover)
+    assert msg.opts.len() == 3u64
+    let reencoded: Vec<u8> = encode_v4(msg)?
+    assert v4_bytes_eq(discover.view_of(), reencoded.view_of())
+
+    // Upstream dhcproto Offer vector (xid=0x0000155c, yiaddr=192.168.0.3, opts + trailing padding)
+    let offer_opts: [u8; 60] = [
+        0x35u8, 0x01u8, 0x02u8,
+        0x36u8, 0x04u8, 0xC0u8, 0xA8u8, 0x00u8, 0x01u8,
+        0x33u8, 0x04u8, 0x00u8, 0x00u8, 0x00u8, 0x3Cu8,
+        0x3Au8, 0x04u8, 0x00u8, 0x00u8, 0x00u8, 0x1Eu8,
+        0x3Bu8, 0x04u8, 0x00u8, 0x00u8, 0x00u8, 0x34u8,
+        0x01u8, 0x04u8, 0xFFu8, 0xFFu8, 0xFFu8, 0x00u8,
+        0x03u8, 0x04u8, 0xC0u8, 0xA8u8, 0x00u8, 0x01u8,
+        0x06u8, 0x08u8, 0xC0u8, 0xA8u8, 0x00u8, 0x01u8, 0xC0u8, 0xA8u8, 0x01u8, 0x01u8,
+        0xFFu8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    ]
+    let offer_mac: [u8; 6] = [0xCCu8, 0x00u8, 0x0Au8, 0xC4u8, 0x00u8, 0x00u8]
+    let offer: Vec<u8> = build_v4_pkt(
+        2u8, 1u8, 6u8, 0u8, 0x0000_155Cu32, 0u16, 0x8000u16,
+        Ipv4Addr.unspecified(), Ipv4Addr.from_octets(192u8, 168u8, 0u8, 3u8),
+        Ipv4Addr.unspecified(), Ipv4Addr.unspecified(),
+        offer_mac, offer_opts,
+    )
+    let omsg: MessageV4 = decode_v4(offer.view_of())?
+    assert omsg.op == .BootReply
+    assert omsg.xid == 0x155Cu32
+    assert omsg.yiaddr == Ipv4Addr.from_octets(192u8, 168u8, 0u8, 3u8)
+    assert omsg.message_type() == .Some(.Offer)
+    assert omsg.opts.len() == 8u64
+    let omsg2: MessageV4 = decode_v4(encode_v4(omsg)?.view_of())?
+    assert omsg == omsg2
+}
+
+test "v4_bootreq_header_sname_file_and_chaddr_clamping" {
+    let m: MessageV4 = MessageV4.new(.BootRequest, 0x0506_0708u32)
+    m.htype = .ExperimentalEthernet
+    m.hlen = 3u8
+    m.hops = 4u8
+    m.secs = 0x090Au16
+    m.flags = FlagsV4.new(0x0B0Cu16)
+    m.ciaddr = Ipv4Addr.from_octets(13u8, 14u8, 15u8, 16u8)
+    m.yiaddr = Ipv4Addr.from_octets(17u8, 18u8, 19u8, 20u8)
+    m.siaddr = Ipv4Addr.from_octets(21u8, 22u8, 23u8, 24u8)
+    m.giaddr = Ipv4Addr.from_octets(25u8, 26u8, 27u8, 28u8)
+    m.chaddr = [29u8, 30u8, 31u8, 32u8, 33u8, 34u8, 35u8, 36u8, 37u8, 38u8, 39u8, 40u8, 41u8, 42u8, 43u8, 44u8]
+    m.sname = std.bytes.of_str("boot-srv.lan")
+    m.file = std.bytes.of_str("/pxelinux.0")
+
+    let wire: Vec<u8> = encode_v4(m)?
+    assert wire.len() == V4_FIXED_LEN
+    let h: HeaderV4 = parse_header_v4(wire.view_of())?
+    assert h.xid == 0x0506_0708u32
+    assert h.secs == 0x090Au16
+    assert h.flags.to_u16() == 0x0B0Cu16
+    assert v4_bytes_eq(h.chaddr_view(wire.view_of()), [29u8, 30u8, 31u8])
+    assert v4_bytes_eq(h.sname_view(wire.view_of()), std.bytes.of_str("boot-srv.lan").view_of())
+    assert v4_bytes_eq(h.file_view(wire.view_of()), std.bytes.of_str("/pxelinux.0").view_of())
+    assert decode_v4(wire.view_of())? == m
+
+    // Strict parser rejects hlen > 16; lenient parser clamps chaddr_view to 16 bytes
+    let bad_hlen: Vec<u8> = wire.clone()
+    bad_hlen[2u64] = 0xFFu8
+    let strict_err: bool = try {
+        let _ = parse_header_v4(bad_hlen.view_of())?
+        false
+    } catch {
+        DhcpError.InvalidHlen { hlen: 255u8 } => true,
+        _ => ?,
+    }
+    assert strict_err
+    let lh: HeaderV4 = parse_header_v4_lenient(bad_hlen.view_of())?
+    assert lh.hlen == 0xFFu8
+    assert lh.chaddr_view(bad_hlen.view_of()).len() == 16u64
+}
+
+test "v4_all_35_plus_typed_options_roundtrip" {
+    let ip1: Ipv4Addr = Ipv4Addr.from_octets(255u8, 255u8, 255u8, 0u8)
+    let ip2: Ipv4Addr = Ipv4Addr.from_octets(10u8, 0u8, 0u8, 1u8)
+    let ip3: Ipv4Addr = Ipv4Addr.from_octets(8u8, 8u8, 8u8, 8u8)
+    let ip4: Ipv4Addr = Ipv4Addr.from_octets(1u8, 1u8, 1u8, 1u8)
+    let ip5: Ipv4Addr = Ipv4Addr.from_octets(10u8, 0u8, 0u8, 255u8)
+    let ip6: Ipv4Addr = Ipv4Addr.from_octets(10u8, 0u8, 0u8, 42u8)
+
+    let msg: MessageV4 = MessageV4.new(.BootReply, 0xCAFE_BABEu32)
+    msg.hlen = 6u8
+    msg.chaddr = [0x00u8, 0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    msg.yiaddr = ip6
+    msg.opts = [
+        .SubnetMask(ip1),
+        .TimeOffset(-10800i32),
+        .Router([ip2]),
+        .TimeServer([ip2]),
+        .NameServer([ip3]),
+        .DomainNameServer([ip3, ip4]),
+        .LogServer([ip2]),
+        .Hostname("edge-node-01"),
+        .BootFileSize(16u16),
+        .DomainName("corp.example.net"),
+        .SwapServer(ip2),
+        .RootPath("/srv/nfs/root"),
+        .IpForwarding(true),
+        .NonLocalSrcRouting(false),
+        .MaxDatagramSize(1500u16),
+        .DefaultIpTtl(64u8),
+        .InterfaceMtu(1500u16),
+        .AllSubnetsLocal(true),
+        .BroadcastAddr(ip5),
+        .RouterSolicitationAddr(ip2),
+        .ArpCacheTimeout(300u32),
+        .NisDomain("nis.example"),
+        .NisServers([ip2]),
+        .NtpServers([ip3, ip4]),
+        .VendorExtensions([0x01u8, 0x02u8, 0x03u8]),
+        .NetBiosNameServers([ip2]),
+        .NetBiosNodeType(8u8),
+        .RequestedIpAddress(ip6),
+        .AddressLeaseTime(86400u32),
+        .MessageType(.Ack),
+        .ServerIdentifier(ip2),
+        .ParameterRequestList([1u8, 3u8, 6u8, 15u8, 28u8, 42u8, 121u8]),
+        .Message("lease granted"),
+        .MaxMessageSize(1500u16),
+        .Renewal(43200u32),
+        .Rebinding(75600u32),
+        .ClassIdentifier(std.bytes.of_str("MSFT 5.0")),
+        .ClientIdentifier([1u8, 0x00u8, 0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8]),
+        .TftpServerName(std.bytes.of_str("tftp.lan")),
+        .BootfileName(std.bytes.of_str("ipxe.efi")),
+        .RapidCommit,
+        .ClientSystemArch(7u16),
+        .TimezonePosix("BRT3"),
+        .TimezoneDb("America/Sao_Paulo"),
+        .Ipv6OnlyPreferred(1800u32),
+        .CaptivePortal("https://portal.example.net/"),
+        .SubnetSelection(ip2),
+        .TftpServerAddress(ip2),
+        .Unknown { code: 224u8, data: [0xDEu8, 0xADu8, 0xBEu8, 0xEFu8] },
+    ]
+
+    let wire: Vec<u8> = encode_v4(msg)?
+    let decoded: MessageV4 = decode_v4(wire.view_of())?
+    assert decoded == msg
+    assert decoded.opts.len() == 49u64
+    assert ip6.format() == "10.0.0.42"
+}
+
+test "v4_all_message_type_variants" {
+    let codes: [u8; 19] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8, 17u8, 18u8, 200u8]
+    let i: u64 = 0u64
+    while i < 19u64 {
+        let mt: MessageTypeV4 = MessageTypeV4.from_u8(codes[i])
+        assert mt.to_u8() == codes[i]
+        i += 1u64
+    }
+    assert MessageTypeV4.from_u8(1u8) == .Discover
+    assert MessageTypeV4.from_u8(2u8) == .Offer
+    assert MessageTypeV4.from_u8(3u8) == .Request
+    assert MessageTypeV4.from_u8(4u8) == .Decline
+    assert MessageTypeV4.from_u8(5u8) == .Ack
+    assert MessageTypeV4.from_u8(6u8) == .Nak
+    assert MessageTypeV4.from_u8(7u8) == .Release
+    assert MessageTypeV4.from_u8(8u8) == .Inform
+    assert MessageTypeV4.from_u8(9u8) == .ForceRenew
+    assert MessageTypeV4.from_u8(200u8) == .Unknown(200u8)
+}
+
+test "v4_relay_agent_info_rfc3046_all_suboptions" {
+    let msg: MessageV4 = MessageV4.new(.BootRequest, 0x1122_3344u32)
+    msg.hops = 1u8
+    msg.giaddr = Ipv4Addr.from_octets(10u8, 20u8, 0u8, 1u8)
+    msg.opts = [
+        .MessageType(.Discover),
+        .RelayAgentInformation([
+            .CircuitId([0x01u8, 0x04u8, 0x00u8, 0x64u8, 0x00u8, 0x01u8]),
+            .RemoteId([0xAAu8, 0xBBu8, 0xCCu8, 0xDDu8]),
+            .DocsisDeviceClass(0x0001_0002u32),
+            .LinkSelection(Ipv4Addr.from_octets(10u8, 20u8, 30u8, 0u8)),
+            .SubscriberId(std.bytes.of_str("sub-42")),
+            .RelayAgentFlags(0x80u8),
+            .ServerIdentifierOverride(Ipv4Addr.from_octets(10u8, 20u8, 0u8, 254u8)),
+            .Unknown { code: 149u8, data: [1u8, 2u8, 3u8, 4u8] },
+        ]),
+    ]
+    let wire: Vec<u8> = encode_v4(msg)?
+    let decoded: MessageV4 = decode_v4(wire.view_of())?
+    assert decoded == msg
+
+    // Verify streaming RelaySubOptIter matches
+    let it: OptionIterV4 = OptionIterV4.from_packet(wire.view_of())?
+    let sub_count: u64 = 0u64
+    let saw_link: Ipv4Addr = Ipv4Addr.unspecified()
+    loop {
+        let .Some(opt) = it.next(wire.view_of())? else { break }
+        if opt.code == OPT4_RELAY_AGENT_INFO {
+            let sit: RelaySubOptIter = opt.as_relay_iter()
+            loop {
+                let .Some(sub) = sit.next(wire.view_of())? else { break }
+                if sub.code == RELAY4_LINK_SELECTION {
+                    saw_link = sub.as_ipv4(wire.view_of())?
+                }
+                sub_count += 1u64
+            }
+        }
+    }
+    assert sub_count == 8u64
+    assert saw_link == Ipv4Addr.from_octets(10u8, 20u8, 30u8, 0u8)
+}
+
+test "v4_classless_static_route_rfc3442_compact_prefixes" {
+    // RFC 3442 Section 4 wire encoding test: /0, /8, /16, /20, /24, /27, /32
+    let r0: ClasslessRoute = ClasslessRoute {
+        dest: Ipv4Net.new(Ipv4Addr.from_octets(0u8, 0u8, 0u8, 0u8), 0u8)?,
+        gateway: Ipv4Addr.from_octets(10u8, 0u8, 0u8, 1u8),
+    }
+    let r8: ClasslessRoute = ClasslessRoute {
+        dest: Ipv4Net.new(Ipv4Addr.from_octets(10u8, 0u8, 0u8, 0u8), 8u8)?,
+        gateway: Ipv4Addr.from_octets(10u8, 0u8, 0u8, 2u8),
+    }
+    let r20: ClasslessRoute = ClasslessRoute {
+        dest: Ipv4Net.new(Ipv4Addr.from_octets(172u8, 16u8, 32u8, 0u8), 20u8)?,
+        gateway: Ipv4Addr.from_octets(10u8, 0u8, 0u8, 3u8),
+    }
+    let r27: ClasslessRoute = ClasslessRoute {
+        dest: Ipv4Net.new(Ipv4Addr.from_octets(192u8, 168u8, 10u8, 128u8), 27u8)?,
+        gateway: Ipv4Addr.from_octets(10u8, 0u8, 0u8, 4u8),
+    }
+    let r32: ClasslessRoute = ClasslessRoute {
+        dest: Ipv4Net.new(Ipv4Addr.from_octets(198u8, 51u8, 100u8, 7u8), 32u8)?,
+        gateway: Ipv4Addr.from_octets(10u8, 0u8, 0u8, 5u8),
+    }
+    let msg: MessageV4 = MessageV4.new(.BootReply, 0x7777u32)
+    msg.opts = [.MessageType(.Ack), .ClasslessStaticRoute([r0, r8, r20, r27, r32])]
+    let wire: Vec<u8> = encode_v4(msg)?
+
+    // Check compact byte length of option 121:
+    // /0: 1+0+4=5, /8: 1+1+4=6, /20: 1+3+4=8, /27: 1+4+4=9, /32: 1+4+4=9 => total 37 bytes!
+    let it: OptionIterV4 = OptionIterV4.from_packet(wire.view_of())?
+    let _ = it.next(wire.view_of())?
+    let .Some(csr_opt) = it.next(wire.view_of())? else { assert false; return () }
+    assert csr_opt.code == OPT4_CLASSLESS_STATIC_ROUTE
+    assert csr_opt.val_len == 37u8
+
+    let decoded: MessageV4 = decode_v4(wire.view_of())?
+    assert decoded == msg
+
+    // Reject invalid prefix length > 32
+    let bad_route: [u8; 6] = [33u8, 10u8, 0u8, 0u8, 0u8, 1u8]
+    let bad_err: bool = try {
+        let _ = decode_option_v4(OPT4_CLASSLESS_STATIC_ROUTE, bad_route)?
+        false
+    } catch {
+        DhcpError.InvalidPrefixLength { prefix_len: 33u8 } => true,
+        _ => ?,
+    }
+    assert bad_err
+}
+
+test "v4_client_fqdn_rfc4702_and_domain_search_compression" {
+    // E-bit = 1 (RFC 1035 wire encoding)
+    let fqdn_wire: ClientFqdnV4 = ClientFqdnV4 {
+        flags: 0x05u8,
+        rcode1: 0xFFu8,
+        rcode2: 0xFFu8,
+        domain: "host01.dc.example.com",
+    }
+    // E-bit = 0 (ASCII encoding)
+    let fqdn_ascii: ClientFqdnV4 = ClientFqdnV4 {
+        flags: 0x01u8,
+        rcode1: 0u8,
+        rcode2: 0u8,
+        domain: "legacy-box",
+    }
+    let m1: MessageV4 = MessageV4.new(.BootRequest, 1u32)
+    m1.opts = [.ClientFqdn(fqdn_wire)]
+    assert decode_v4(encode_v4(m1)?.view_of())? == m1
+
+    let m2: MessageV4 = MessageV4.new(.BootRequest, 2u32)
+    m2.opts = [.ClientFqdn(fqdn_ascii)]
+    assert decode_v4(encode_v4(m2)?.view_of())? == m2
+
+    // Upstream dhcproto RFC 3397 DomainSearch vector with compression pointer 0xC0 0x04
+    let compressed: [u8; 27] = [
+        3u8, 101u8, 110u8, 103u8, 5u8, 97u8, 112u8, 112u8, 108u8, 101u8, 3u8, 99u8, 111u8, 109u8, 0u8,
+        9u8, 109u8, 97u8, 114u8, 107u8, 101u8, 116u8, 105u8, 110u8, 103u8, 0xC0u8, 0x04u8,
+    ]
+    let opt: DhcpOptionV4 = decode_option_v4(OPT4_DOMAIN_SEARCH, compressed)?
+    let .DomainSearch(names) = opt else { assert false; return () }
+    assert names.len() == 2u64
+    assert names[0u64] == "eng.apple.com"
+    assert names[1u64] == "marketing.apple.com"
+}
+
+test "v4_rfc3396_long_option_split_and_concatenation" {
+    // 300-byte Message option splits into [56, 255, ...] + [56, 45, ...]
+    let sb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(300u64)
+    let i: u64 = 0u64
+    while i < 300u64 {
+        sb.push_byte(97u8 + (i % 26u64).to_u8())
+        i += 1u64
+    }
+    let long_msg: str = sb.into_str()?
+
+    // 64 IPv4 DNS servers = 256 bytes -> splits into 63*4=252 + 1*4=4
+    let dns: Vec<Ipv4Addr> = []
+    let j: u64 = 0u64
+    while j < 64u64 {
+        dns.push(Ipv4Addr.from_octets(10u8, 1u8, 0u8, (j + 1u64).to_u8()))
+        j += 1u64
+    }
+
+    let msg: MessageV4 = MessageV4.new(.BootReply, 0x3396u32)
+    msg.opts = [.MessageType(.Ack), .DomainNameServer(dns), .Message(long_msg)]
+    let wire: Vec<u8> = encode_v4(msg)?
+
+    // Count raw TLV chunks: 1 (MessageType) + 2 (DNS: 252+4) + 2 (Message: 255+45) = 5 raw TLVs
+    let it: OptionIterV4 = OptionIterV4.from_packet(wire.view_of())?
+    let raw_count: u64 = 0u64
+    loop {
+        let .Some(_) = it.next(wire.view_of())? else { break }
+        raw_count += 1u64
+    }
+    assert raw_count == 5u64
+
+    let decoded: MessageV4 = decode_v4(wire.view_of())?
+    assert decoded == msg
+}
+
+test "v4_rfc2131_option_overload_file_and_sname" {
+    let pkt: Vec<u8> = build_v4_pkt(
+        2u8, 1u8, 6u8, 0u8, 0x5252u32, 0u16, 0u16,
+        Ipv4Addr.unspecified(), Ipv4Addr.from_octets(192u8, 168u8, 1u8, 50u8),
+        Ipv4Addr.unspecified(), Ipv4Addr.unspecified(),
+        [1u8, 2u8, 3u8, 4u8, 5u8, 6u8],
+        // Options area: MessageType=Offer, OptionOverload=3 (both file & sname), End
+        [53u8, 1u8, 2u8, 52u8, 1u8, 3u8, 255u8],
+    )
+    // Put SubnetMask (1) inside `file` field [108..236]
+    pkt[108u64] = 1u8
+    pkt[109u64] = 4u8
+    pkt[110u64] = 255u8
+    pkt[111u64] = 255u8
+    pkt[112u64] = 255u8
+    pkt[113u64] = 0u8
+    pkt[114u64] = 255u8
+    // Put Hostname (12) = "ov" inside `sname` field [44..108]
+    pkt[44u64] = 12u8
+    pkt[45u64] = 2u8
+    pkt[46u64] = 111u8
+    pkt[47u64] = 118u8
+    pkt[48u64] = 255u8
+
+    let msg: MessageV4 = decode_v4(pkt.view_of())?
+    assert msg.opts.len() == 4u64
+    assert msg.opts[0u64] == .MessageType(.Offer)
+    assert msg.opts[1u64] == .OptionOverload(3u8)
+    assert msg.opts[2u64] == .SubnetMask(Ipv4Addr.from_octets(255u8, 255u8, 255u8, 0u8))
+    assert msg.opts[3u64] == .Hostname("ov")
+    assert msg.sname.is_empty()
+    assert msg.file.is_empty()
+}
+
+test "v4_error_handling_matrix" {
+    // 1. Short packet
+    let short_ok: bool = try {
+        let _ = decode_v4([1u8, 2u8, 3u8])?
+        false
+    } catch {
+        DhcpError.UnexpectedEof { .. } => true,
+        _ => ?,
+    }
+    assert short_ok
+
+    // 2. Bad magic cookie
+    let pkt: Vec<u8> = build_v4_pkt(
+        1u8, 1u8, 6u8, 0u8, 1u32, 0u16, 0u16,
+        Ipv4Addr.unspecified(), Ipv4Addr.unspecified(), Ipv4Addr.unspecified(), Ipv4Addr.unspecified(),
+        [1u8, 2u8, 3u8, 4u8, 5u8, 6u8],
+        [53u8, 1u8, 1u8, 255u8],
+    )
+    let bad_cookie: Vec<u8> = pkt.clone()
+    bad_cookie[236u64] = 0x00u8
+    let cookie_err: bool = try {
+        let _ = decode_v4(bad_cookie.view_of())?
+        false
+    } catch {
+        DhcpError.InvalidMagicCookie { .. } => true,
+        _ => ?,
+    }
+    assert cookie_err
+
+    // 3. Invalid opcode
+    let bad_op: Vec<u8> = pkt.clone()
+    bad_op[0u64] = 9u8
+    let op_err: bool = try {
+        let _ = decode_v4(bad_op.view_of())?
+        false
+    } catch {
+        DhcpError.InvalidOpcode { raw: 9u8 } => true,
+        _ => ?,
+    }
+    assert op_err
+
+    // 4. Truncated option length
+    let trunc_opts: [u8; 4] = [1u8, 10u8, 1u8, 2u8]
+    let it: OptionIterV4 = OptionIterV4.from_slice(trunc_opts)
+    let trunc_err: bool = try {
+        let _ = it.next(trunc_opts)?
+        false
+    } catch {
+        DhcpError.UnexpectedEof { .. } => true,
+        _ => ?,
+    }
+    assert trunc_err
+
+    // 5. Invalid UTF-8 in Hostname & invalid bool
+    let utf8_err: bool = try {
+        let _ = decode_option_v4(OPT4_HOSTNAME, [0xFFu8, 0xFEu8])?
+        false
+    } catch {
+        DhcpError.InvalidUtf8 { .. } => true,
+        _ => ?,
+    }
+    assert utf8_err
+
+    let bool_err: bool = try {
+        let _ = decode_option_v4(OPT4_IP_FORWARDING, [2u8])?
+        false
+    } catch {
+        DhcpError.InvalidBool { raw: 2u8 } => true,
+        _ => ?,
+    }
+    assert bool_err
+}
+
+test "v4_pad_end_and_dns_pointer_loop_protection" {
+    // Pads before, between, and after options; End stops parsing ignoring trailing garbage
+    let buf: [u8; 14] = [0u8, 0u8, 53u8, 1u8, 3u8, 0u8, 51u8, 4u8, 0u8, 0u8, 1u8, 0u8, 255u8, 99u8]
+    let it: OptionIterV4 = OptionIterV4.from_slice(buf)
+    let .Some(o1) = it.next(buf)? else { assert false; return () }
+    assert o1.code == OPT4_MESSAGE_TYPE
+    assert o1.as_message_type(buf)? == .Request
+    let .Some(o2) = it.next(buf)? else { assert false; return () }
+    assert o2.code == OPT4_ADDRESS_LEASE_TIME
+    assert o2.as_u32(buf)? == 256u32
+    assert it.next(buf)? == .None
+
+    // Self-referential DNS pointer cycle 0xC0 0x00 must fail with InvalidDomainName (no infinite loop)
+    let cycle: [u8; 2] = [0xC0u8, 0x00u8]
+    let cycle_err: bool = try {
+        let _ = decode_domain_list(cycle, true)?
+        false
+    } catch {
+        DhcpError.InvalidDomainName { .. } => true,
+        _ => ?,
+    }
+    assert cycle_err
+}
+
+test "v4_encode_into_buffer_reuse" {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64)
+    let m1: MessageV4 = MessageV4.new(.BootRequest, 100u32)
+    m1.opts = [.MessageType(.Discover), .Hostname("box-a")]
+    encode_v4_into(m1, mut buf)?
+    assert decode_v4(buf.view_of())? == m1
+
+    buf.clear()
+    let m2: MessageV4 = MessageV4.new(.BootReply, 200u32)
+    m2.yiaddr = Ipv4Addr.from_octets(192u8, 168u8, 50u8, 10u8)
+    m2.opts = [.MessageType(.Offer), .ServerIdentifier(Ipv4Addr.from_octets(192u8, 168u8, 50u8, 1u8))]
+    encode_v4_into(m2, mut buf)?
+    assert decode_v4(buf.view_of())? == m2
+}
+
+@budget(max_heap_allocs: 0)
+priv fn v4_zero_alloc_walk(pkt: [u8]) -> u64 fails { DhcpError } {
+    let hdr: HeaderV4 = parse_header_v4(pkt)?
+    let acc: u64 = hdr.xid.to_u64() ^ hdr.yiaddr.bits.to_u64() ^ hdr.chaddr_view(pkt).len()
+    let it: OptionIterV4 = OptionIterV4.from_packet(pkt)?
+    loop {
+        let .Some(opt) = it.next(pkt)? else { break }
+        acc ^= opt.code.to_u64()
+        match opt.code {
+            1u8 | 50u8 | 54u8 => acc ^= opt.as_ipv4(pkt)?.bits.to_u64(),
+            3u8 | 6u8 => {
+                let iit: Ipv4ListIter = opt.as_ipv4_iter()?
+                loop {
+                    let .Some(ip) = iit.next(pkt) else { break }
+                    acc ^= ip.bits.to_u64()
+                }
+            },
+            12u8 | 15u8 => {
+                opt.validate_utf8(pkt)?
+                acc ^= opt.val_len.to_u64()
+            },
+            51u8 | 58u8 | 59u8 => acc ^= opt.as_u32(pkt)?.to_u64(),
+            53u8 => acc ^= opt.as_message_type(pkt)?.to_u8().to_u64(),
+            81u8 => {
+                let fv: ClientFqdnView = opt.as_client_fqdn_view(pkt)?
+                acc ^= fv.flags.to_u64() ^ fv.domain_span.len
+            },
+            82u8 => {
+                let rit: RelaySubOptIter = opt.as_relay_iter()
+                loop {
+                    let .Some(sub) = rit.next(pkt)? else { break }
+                    acc ^= sub.code.to_u64()
+                    if sub.code == RELAY4_LINK_SELECTION {
+                        acc ^= sub.as_ipv4(pkt)?.bits.to_u64()
+                    }
+                }
+            },
+            121u8 => {
+                let cit: ClasslessRouteIter = opt.as_classless_routes_iter()
+                loop {
+                    let .Some(rt) = cit.next(pkt)? else { break }
+                    acc ^= rt.dest.addr.bits.to_u64() ^ rt.gateway.bits.to_u64()
+                }
+            },
+            _ => acc ^= opt.val_len.to_u64(),
+        }
+    }
+    acc
+}
+
+test "v4_zero_alloc_streaming_budget_proof" {
+    let msg: MessageV4 = MessageV4.new(.BootReply, 0xABCD_1234u32)
+    msg.hlen = 6u8
+    msg.yiaddr = Ipv4Addr.from_octets(10u8, 10u8, 0u8, 25u8)
+    msg.opts = [
+        .SubnetMask(Ipv4Addr.from_octets(255u8, 255u8, 255u8, 0u8)),
+        .Router([Ipv4Addr.from_octets(10u8, 10u8, 0u8, 1u8)]),
+        .DomainNameServer([Ipv4Addr.from_octets(1u8, 1u8, 1u8, 1u8), Ipv4Addr.from_octets(8u8, 8u8, 8u8, 8u8)]),
+        .Hostname("zero-alloc-host"),
+        .DomainName("lan.local"),
+        .AddressLeaseTime(3600u32),
+        .MessageType(.Ack),
+        .ServerIdentifier(Ipv4Addr.from_octets(10u8, 10u8, 0u8, 1u8)),
+        .ClientFqdn(ClientFqdnV4 { flags: 0x05u8, rcode1: 255u8, rcode2: 255u8, domain: "host.lan.local" }),
+        .RelayAgentInformation([
+            .CircuitId([1u8, 2u8, 3u8]),
+            .RemoteId([4u8, 5u8]),
+            .LinkSelection(Ipv4Addr.from_octets(10u8, 10u8, 0u8, 0u8)),
+        ]),
+        .ClasslessStaticRoute([
+            ClasslessRoute {
+                dest: Ipv4Net.new(Ipv4Addr.from_octets(10u8, 20u8, 0u8, 0u8), 16u8)?,
+                gateway: Ipv4Addr.from_octets(10u8, 10u8, 0u8, 254u8),
+            },
+        ]),
+    ]
+    let wire: Vec<u8> = encode_v4(msg)?
+    let acc: u64 = v4_zero_alloc_walk(wire.view_of())?
+    assert acc != 0u64
+}

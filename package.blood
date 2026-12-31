@@ -1,0 +1,11 @@
+/// Pure Blood binary codec for DHCPv4 (RFC 2131 / 2132 / 3046 / 3396 / 3442 / 4702)
+/// and DHCPv6 (RFC 8415 / 3646 / 3633), featuring zero-allocation streaming option
+/// iterators and typed owned encoders/decoders.
+/// Zero capabilities (`caps: []`), zero `unsafe`, zero external dependencies,
+/// freestanding `wasm32-unknown-unknown` compatible.
+Package {
+    name: "dhcp_wire"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

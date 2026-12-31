@@ -1,0 +1,1203 @@
+/// DHCPv6 binary wire codec conforming to RFC 8415, RFC 3646 (DNS Options),
+/// and RFC 3633 / RFC 8415 (Prefix Delegation IA_PD / IA_PREFIX).
+///
+/// Provides both:
+/// - Zero-allocation streaming APIs (`parse_header_v6`, `parse_relay_header_v6`,
+///   `OptionIterV6`, `DuidView`, `IaNaView`, `IaTaView`, `IaAddrView`, `IaPdView`,
+///   `IaPrefixView`, `StatusCodeView`, `OroIter`, `Ipv6ListIter`, `DomainListIter`)
+///   proven `@budget(max_heap_allocs: 0)`
+/// - Full owned typed `MessageV6` / `RelayMessageV6` / `PacketV6` / `DhcpOptionV6`
+///   decoders & encoders with nested `RelayMsg` (option 9) bounded by `V6_MAX_DEPTH = 16`.
+namespace dhcp_wire
+
+/// Fixed length of a client/server DHCPv6 header (`msg-type: 1 + xid: 3`).
+pub const V6_HEADER_LEN: u64 = 4u64
+
+/// Fixed length of a DHCPv6 Relay-Forw / Relay-Repl header (`msg-type: 1 + hop-count: 1 + link-addr: 16 + peer-addr: 16`).
+pub const V6_RELAY_HEADER_LEN: u64 = 34u64
+
+/// Maximum permitted nesting depth for encapsulated `RelayMsg` (option 9) and IA sub-option trees.
+pub const V6_MAX_DEPTH: u8 = 16u8
+
+/// Default DHCPv6 UDP server and client ports.
+pub const V6_SERVER_PORT: u16 = 547u16
+pub const V6_CLIENT_PORT: u16 = 546u16
+
+// DUID type codes (RFC 8415 Section 11)
+pub const DUID_LLT: u16 = 1u16
+pub const DUID_EN: u16 = 2u16
+pub const DUID_LL: u16 = 3u16
+pub const DUID_UUID: u16 = 4u16
+
+// Standard DHCPv6 Option Codes (RFC 8415 & RFC 3646)
+pub const OPT6_CLIENT_ID: u16 = 1u16
+pub const OPT6_SERVER_ID: u16 = 2u16
+pub const OPT6_IA_NA: u16 = 3u16
+pub const OPT6_IA_TA: u16 = 4u16
+pub const OPT6_IA_ADDR: u16 = 5u16
+pub const OPT6_ORO: u16 = 6u16
+pub const OPT6_PREFERENCE: u16 = 7u16
+pub const OPT6_ELAPSED_TIME: u16 = 8u16
+pub const OPT6_RELAY_MSG: u16 = 9u16
+pub const OPT6_AUTH: u16 = 11u16
+pub const OPT6_SERVER_UNICAST: u16 = 12u16
+pub const OPT6_STATUS_CODE: u16 = 13u16
+pub const OPT6_RAPID_COMMIT: u16 = 14u16
+pub const OPT6_USER_CLASS: u16 = 15u16
+pub const OPT6_VENDOR_CLASS: u16 = 16u16
+pub const OPT6_VENDOR_OPTS: u16 = 17u16
+pub const OPT6_INTERFACE_ID: u16 = 18u16
+pub const OPT6_RECONF_MSG: u16 = 19u16
+pub const OPT6_RECONF_ACCEPT: u16 = 20u16
+pub const OPT6_DNS_SERVERS: u16 = 23u16
+pub const OPT6_DOMAIN_LIST: u16 = 24u16
+pub const OPT6_IA_PD: u16 = 25u16
+pub const OPT6_IA_PREFIX: u16 = 26u16
+pub const OPT6_INFO_REFRESH_TIME: u16 = 32u16
+pub const OPT6_SOL_MAX_RT: u16 = 82u16
+pub const OPT6_INF_MAX_RT: u16 = 83u16
+
+// ---------------------------------------------------------------------------
+// DHCPv6 Header Enums & Status Codes (Copy, zero-alloc)
+// ---------------------------------------------------------------------------
+
+/// DHCPv6 Message Type (RFC 8415 Section 7.3).
+@derive(Copy, Eq, Show)
+pub enum MessageTypeV6 {
+    Solicit,
+    Advertise,
+    Request,
+    Confirm,
+    Renew,
+    Rebind,
+    Reply,
+    Release,
+    Decline,
+    Reconfigure,
+    InformationRequest,
+    RelayForw,
+    RelayRepl,
+    LeaseQuery,
+    LeaseQueryReply,
+    LeaseQueryDone,
+    LeaseQueryData,
+    ReconfigureRequest,
+    ReconfigureReply,
+    Dhcpv4Query,
+    Dhcpv4Response,
+    Unknown(u8),
+}
+
+@inline(always)
+pub fn MessageTypeV6.from_u8(raw: u8) -> MessageTypeV6 {
+    match raw {
+        1u8 => .Solicit,
+        2u8 => .Advertise,
+        3u8 => .Request,
+        4u8 => .Confirm,
+        5u8 => .Renew,
+        6u8 => .Rebind,
+        7u8 => .Reply,
+        8u8 => .Release,
+        9u8 => .Decline,
+        10u8 => .Reconfigure,
+        11u8 => .InformationRequest,
+        12u8 => .RelayForw,
+        13u8 => .RelayRepl,
+        14u8 => .LeaseQuery,
+        15u8 => .LeaseQueryReply,
+        16u8 => .LeaseQueryDone,
+        17u8 => .LeaseQueryData,
+        18u8 => .ReconfigureRequest,
+        19u8 => .ReconfigureReply,
+        20u8 => .Dhcpv4Query,
+        21u8 => .Dhcpv4Response,
+        other => .Unknown(other),
+    }
+}
+
+@inline(always)
+pub fn MessageTypeV6.to_u8(mt: MessageTypeV6) -> u8 {
+    match mt {
+        .Solicit => 1u8,
+        .Advertise => 2u8,
+        .Request => 3u8,
+        .Confirm => 4u8,
+        .Renew => 5u8,
+        .Rebind => 6u8,
+        .Reply => 7u8,
+        .Release => 8u8,
+        .Decline => 9u8,
+        .Reconfigure => 10u8,
+        .InformationRequest => 11u8,
+        .RelayForw => 12u8,
+        .RelayRepl => 13u8,
+        .LeaseQuery => 14u8,
+        .LeaseQueryReply => 15u8,
+        .LeaseQueryDone => 16u8,
+        .LeaseQueryData => 17u8,
+        .ReconfigureRequest => 18u8,
+        .ReconfigureReply => 19u8,
+        .Dhcpv4Query => 20u8,
+        .Dhcpv4Response => 21u8,
+        .Unknown(v) => v,
+    }
+}
+
+@inline(always)
+pub fn MessageTypeV6.is_relay(mt: MessageTypeV6) -> bool {
+    mt is .RelayForw | .RelayRepl
+}
+
+/// DHCPv6 Status Code (RFC 8415 Section 21.13).
+@derive(Copy, Eq, Show)
+pub enum StatusV6 {
+    Success,
+    UnspecFail,
+    NoAddrsAvail,
+    NoBinding,
+    NotOnLink,
+    UseMulticast,
+    NoPrefixAvail,
+    UnknownQueryType,
+    MalformedQuery,
+    NotConfigured,
+    NotAllowed,
+    QueryTerminated,
+    DataMissing,
+    CatchUpComplete,
+    NotSupported,
+    TlsConnectionRefused,
+    AddressInUse,
+    ConfigurationConflict,
+    MissingBindingInformation,
+    OutdatedBindingInformation,
+    ServerShuttingDown,
+    DnsUpdateNotSupported,
+    ExcessiveTimeSkew,
+    Unknown(u16),
+}
+
+@inline(always)
+pub fn StatusV6.from_u16(raw: u16) -> StatusV6 {
+    match raw {
+        0u16 => .Success,
+        1u16 => .UnspecFail,
+        2u16 => .NoAddrsAvail,
+        3u16 => .NoBinding,
+        4u16 => .NotOnLink,
+        5u16 => .UseMulticast,
+        6u16 => .NoPrefixAvail,
+        7u16 => .UnknownQueryType,
+        8u16 => .MalformedQuery,
+        9u16 => .NotConfigured,
+        10u16 => .NotAllowed,
+        11u16 => .QueryTerminated,
+        12u16 => .DataMissing,
+        13u16 => .CatchUpComplete,
+        14u16 => .NotSupported,
+        15u16 => .TlsConnectionRefused,
+        16u16 => .AddressInUse,
+        17u16 => .ConfigurationConflict,
+        18u16 => .MissingBindingInformation,
+        19u16 => .OutdatedBindingInformation,
+        20u16 => .ServerShuttingDown,
+        21u16 => .DnsUpdateNotSupported,
+        22u16 => .ExcessiveTimeSkew,
+        other => .Unknown(other),
+    }
+}
+
+@inline(always)
+pub fn StatusV6.to_u16(st: StatusV6) -> u16 {
+    match st {
+        .Success => 0u16,
+        .UnspecFail => 1u16,
+        .NoAddrsAvail => 2u16,
+        .NoBinding => 3u16,
+        .NotOnLink => 4u16,
+        .UseMulticast => 5u16,
+        .NoPrefixAvail => 6u16,
+        .UnknownQueryType => 7u16,
+        .MalformedQuery => 8u16,
+        .NotConfigured => 9u16,
+        .NotAllowed => 10u16,
+        .QueryTerminated => 11u16,
+        .DataMissing => 12u16,
+        .CatchUpComplete => 13u16,
+        .NotSupported => 14u16,
+        .TlsConnectionRefused => 15u16,
+        .AddressInUse => 16u16,
+        .ConfigurationConflict => 17u16,
+        .MissingBindingInformation => 18u16,
+        .OutdatedBindingInformation => 19u16,
+        .ServerShuttingDown => 20u16,
+        .DnsUpdateNotSupported => 21u16,
+        .ExcessiveTimeSkew => 22u16,
+        .Unknown(v) => v,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Allocation DHCPv6 Headers & Option Views
+// ---------------------------------------------------------------------------
+
+/// Fixed 4-byte DHCPv6 client/server message header (RFC 8415 Section 8).
+@derive(Copy, Eq)
+pub struct HeaderV6 {
+    pub msg_type: MessageTypeV6
+    pub xid: [u8; 3]
+}
+
+@inline(always)
+pub fn HeaderV6.xid_u32(h: HeaderV6) -> u32 {
+    (h.xid[0u64].to_u32() << 16u32) | (h.xid[1u64].to_u32() << 8u32) | h.xid[2u64].to_u32()
+}
+
+/// Decodes a 4-byte DHCPv6 client/server header without heap allocation.
+/// Fails with `InvalidRelayMessage` if `msg_type` is `RelayForw (12)` or `RelayRepl (13)`.
+pub fn parse_header_v6(buf: [u8]) -> HeaderV6 fails { DhcpError } {
+    if buf.len() < V6_HEADER_LEN {
+        fail .UnexpectedEof { offset: buf.len(), needed: V6_HEADER_LEN }
+    }
+    let mt: MessageTypeV6 = MessageTypeV6.from_u8(buf[0u64])
+    if mt.is_relay() {
+        fail .InvalidRelayMessage { msg_type: buf[0u64] }
+    }
+    HeaderV6 {
+        msg_type: mt,
+        xid: [buf[1u64], buf[2u64], buf[3u64]],
+    }
+}
+
+/// Fixed 34-byte DHCPv6 Relay-Forw / Relay-Repl header (RFC 8415 Section 9).
+@derive(Copy, Eq, Show)
+pub struct RelayHeaderV6 {
+    pub msg_type: MessageTypeV6
+    pub hop_count: u8
+    pub link_addr: Ipv6Addr
+    pub peer_addr: Ipv6Addr
+}
+
+/// Decodes a 34-byte DHCPv6 Relay header without heap allocation.
+pub fn parse_relay_header_v6(buf: [u8]) -> RelayHeaderV6 fails { DhcpError } {
+    if buf.len() < V6_RELAY_HEADER_LEN {
+        fail .UnexpectedEof { offset: buf.len(), needed: V6_RELAY_HEADER_LEN }
+    }
+    let mt: MessageTypeV6 = MessageTypeV6.from_u8(buf[0u64])
+    if !mt.is_relay() {
+        fail .InvalidRelayMessage { msg_type: buf[0u64] }
+    }
+    RelayHeaderV6 {
+        msg_type: mt,
+        hop_count: buf[1u64],
+        link_addr: Ipv6Addr.load_be(buf, 2u64),
+        peer_addr: Ipv6Addr.load_be(buf, 18u64),
+    }
+}
+
+/// Zero-copy 16-bit TLV option entry yielded by `OptionIterV6`.
+@derive(Copy, Eq, Show)
+pub struct RawOptionV6 {
+    pub code: u16
+    pub val_start: u64
+    pub val_len: u16
+}
+
+@inline(always)
+pub fn RawOptionV6.value(opt: RawOptionV6, buf: [u8]) -> [u8] from { buf } {
+    buf[opt.val_start..opt.val_start + opt.val_len.to_u64()]
+}
+
+@inline(always)
+pub fn RawOptionV6.val_end(opt: RawOptionV6) -> u64 {
+    opt.val_start + opt.val_len.to_u64()
+}
+
+/// Zero-allocation streaming cursor over DHCPv6 16-bit TLV options (`code: u16, len: u16, value`).
+@derive(Copy, Eq, Show)
+pub struct OptionIterV6 {
+    pub pos: u64
+    pub end: u64
+}
+
+pub fn OptionIterV6.new(start: u64, end: u64) -> OptionIterV6 {
+    OptionIterV6 { pos: start, end }
+}
+
+pub fn OptionIterV6.from_slice(buf: [u8]) -> OptionIterV6 {
+    OptionIterV6 { pos: 0u64, end: buf.len() }
+}
+
+pub fn OptionIterV6.from_packet(buf: [u8]) -> OptionIterV6 fails { DhcpError } {
+    if buf.len() < V6_HEADER_LEN {
+        fail .UnexpectedEof { offset: buf.len(), needed: V6_HEADER_LEN }
+    }
+    OptionIterV6 { pos: V6_HEADER_LEN, end: buf.len() }
+}
+
+pub fn OptionIterV6.from_relay_packet(buf: [u8]) -> OptionIterV6 fails { DhcpError } {
+    if buf.len() < V6_RELAY_HEADER_LEN {
+        fail .UnexpectedEof { offset: buf.len(), needed: V6_RELAY_HEADER_LEN }
+    }
+    OptionIterV6 { pos: V6_RELAY_HEADER_LEN, end: buf.len() }
+}
+
+pub fn OptionIterV6.next(mut it: OptionIterV6, buf: [u8]) -> Option<RawOptionV6> fails { DhcpError } {
+    if it.pos >= it.end {
+        return .None
+    }
+    if it.pos + 4u64 > it.end {
+        fail .UnexpectedEof { offset: it.pos, needed: 4u64 }
+    }
+    let code: u16 = std.bytes.load_u16_be(buf, it.pos)
+    let vlen: u16 = std.bytes.load_u16_be(buf, it.pos + 2u64)
+    let start: u64 = it.pos + 4u64
+    let vlen_u64: u64 = vlen.to_u64()
+    if start + vlen_u64 > it.end {
+        fail .UnexpectedEof { offset: start, needed: vlen_u64 }
+    }
+    it.pos = start + vlen_u64
+    .Some(RawOptionV6 { code, val_start: start, val_len: vlen })
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Allocation Typed Views for DHCPv6 Options & DUIDs
+// ---------------------------------------------------------------------------
+
+/// Zero-copy view of a DHCPv6 DUID (RFC 8415 Section 11: LLT=1, EN=2, LL=3, UUID=4).
+@derive(Copy, Eq, Show)
+pub enum DuidView {
+    Llt { hw_type: u16, time: u32, link_layer: ByteSpan },
+    En { enterprise_num: u32, id: ByteSpan },
+    Ll { hw_type: u16, link_layer: ByteSpan },
+    Uuid { uuid_span: ByteSpan },
+    Unknown { duid_type: u16, data: ByteSpan },
+}
+
+/// Parses a DHCPv6 DUID span without allocating.
+pub fn parse_duid_view(buf: [u8], start: u64, len: u64) -> DuidView fails { DhcpError } {
+    if len < 2u64 || start + len > buf.len() {
+        fail .InvalidDuid { offset: start }
+    }
+    let dt: u16 = std.bytes.load_u16_be(buf, start)
+    match dt {
+        1u16 => {
+            if len < 8u64 {
+                fail .InvalidDuid { offset: start }
+            }
+            .Llt {
+                hw_type: std.bytes.load_u16_be(buf, start + 2u64),
+                time: std.bytes.load_u32_be(buf, start + 4u64),
+                link_layer: ByteSpan { start: start + 8u64, len: len - 8u64 },
+            }
+        },
+        2u16 => {
+            if len < 6u64 {
+                fail .InvalidDuid { offset: start }
+            }
+            .En {
+                enterprise_num: std.bytes.load_u32_be(buf, start + 2u64),
+                id: ByteSpan { start: start + 6u64, len: len - 6u64 },
+            }
+        },
+        3u16 => {
+            if len < 4u64 {
+                fail .InvalidDuid { offset: start }
+            }
+            .Ll {
+                hw_type: std.bytes.load_u16_be(buf, start + 2u64),
+                link_layer: ByteSpan { start: start + 4u64, len: len - 4u64 },
+            }
+        },
+        4u16 => {
+            if len != 18u64 {
+                fail .InvalidDuid { offset: start }
+            }
+            .Uuid { uuid_span: ByteSpan { start: start + 2u64, len: 16u64 } }
+        },
+        other => .Unknown {
+            duid_type: other,
+            data: ByteSpan { start: start + 2u64, len: len - 2u64 },
+        },
+    }
+}
+
+/// Zero-copy view of DHCPv6 Option 3 (`IA_NA`) or Option 25 (`IA_PD`).
+@derive(Copy, Eq, Show)
+pub struct IaHeaderView {
+    pub iaid: u32
+    pub t1: u32
+    pub t2: u32
+    pub opts_start: u64
+    pub opts_end: u64
+}
+
+@inline(always)
+pub fn IaHeaderView.sub_options(v: IaHeaderView) -> OptionIterV6 {
+    OptionIterV6 { pos: v.opts_start, end: v.opts_end }
+}
+
+/// Zero-copy view of DHCPv6 Option 4 (`IA_TA`).
+@derive(Copy, Eq, Show)
+pub struct IaTaView {
+    pub iaid: u32
+    pub opts_start: u64
+    pub opts_end: u64
+}
+
+@inline(always)
+pub fn IaTaView.sub_options(v: IaTaView) -> OptionIterV6 {
+    OptionIterV6 { pos: v.opts_start, end: v.opts_end }
+}
+
+/// Zero-copy view of DHCPv6 Option 5 (`IA_ADDR`).
+@derive(Copy, Eq, Show)
+pub struct IaAddrView {
+    pub addr: Ipv6Addr
+    pub preferred_lifetime: u32
+    pub valid_lifetime: u32
+    pub opts_start: u64
+    pub opts_end: u64
+}
+
+@inline(always)
+pub fn IaAddrView.sub_options(v: IaAddrView) -> OptionIterV6 {
+    OptionIterV6 { pos: v.opts_start, end: v.opts_end }
+}
+
+/// Zero-copy view of DHCPv6 Option 26 (`IA_PREFIX`).
+@derive(Copy, Eq, Show)
+pub struct IaPrefixView {
+    pub preferred_lifetime: u32
+    pub valid_lifetime: u32
+    pub prefix_len: u8
+    pub prefix: Ipv6Addr
+    pub opts_start: u64
+    pub opts_end: u64
+}
+
+@inline(always)
+pub fn IaPrefixView.sub_options(v: IaPrefixView) -> OptionIterV6 {
+    OptionIterV6 { pos: v.opts_start, end: v.opts_end }
+}
+
+/// Zero-copy view of DHCPv6 Option 13 (`StatusCode`).
+@derive(Copy, Eq, Show)
+pub struct StatusCodeView {
+    pub status: StatusV6
+    pub message_span: ByteSpan
+}
+
+/// Zero-allocation iterator over 16-bit option codes in DHCPv6 Option 6 (`ORO`).
+@derive(Copy, Eq, Show)
+pub struct OroIter {
+    pub pos: u64
+    pub end: u64
+}
+
+pub fn OroIter.new(start: u64, len: u64) -> OroIter fails { DhcpError } {
+    if (len % 2u64) != 0u64 {
+        fail .InvalidOptionLength { code: OPT6_ORO, expected: 2u16, got: len.to_u16() }
+    }
+    OroIter { pos: start, end: start + len }
+}
+
+@inline(always)
+pub fn OroIter.count(it: OroIter) -> u64 {
+    (it.end - it.pos) / 2u64
+}
+
+@inline(always)
+pub fn OroIter.next(mut it: OroIter, buf: [u8]) -> Option<u16> {
+    if it.pos + 2u64 > it.end {
+        return .None
+    }
+    let code: u16 = std.bytes.load_u16_be(buf, it.pos)
+    it.pos += 2u64
+    .Some(code)
+}
+
+@inline(always)
+pub fn RawOptionV6.as_duid_view(opt: RawOptionV6, buf: [u8]) -> DuidView fails { DhcpError } {
+    parse_duid_view(buf, opt.val_start, opt.val_len.to_u64())?
+}
+
+@inline(always)
+pub fn RawOptionV6.as_ia_header_view(opt: RawOptionV6, buf: [u8]) -> IaHeaderView fails { DhcpError } {
+    if opt.val_len < 12u16 {
+        fail .InvalidOptionLength { code: opt.code, expected: 12u16, got: opt.val_len }
+    }
+    IaHeaderView {
+        iaid: std.bytes.load_u32_be(buf, opt.val_start),
+        t1: std.bytes.load_u32_be(buf, opt.val_start + 4u64),
+        t2: std.bytes.load_u32_be(buf, opt.val_start + 8u64),
+        opts_start: opt.val_start + 12u64,
+        opts_end: opt.val_start + opt.val_len.to_u64(),
+    }
+}
+
+@inline(always)
+pub fn RawOptionV6.as_ia_ta_view(opt: RawOptionV6, buf: [u8]) -> IaTaView fails { DhcpError } {
+    if opt.val_len < 4u16 {
+        fail .InvalidOptionLength { code: opt.code, expected: 4u16, got: opt.val_len }
+    }
+    IaTaView {
+        iaid: std.bytes.load_u32_be(buf, opt.val_start),
+        opts_start: opt.val_start + 4u64,
+        opts_end: opt.val_start + opt.val_len.to_u64(),
+    }
+}
+
+@inline(always)
+pub fn RawOptionV6.as_ia_addr_view(opt: RawOptionV6, buf: [u8]) -> IaAddrView fails { DhcpError } {
+    if opt.val_len < 24u16 {
+        fail .InvalidOptionLength { code: opt.code, expected: 24u16, got: opt.val_len }
+    }
+    IaAddrView {
+        addr: Ipv6Addr.load_be(buf, opt.val_start),
+        preferred_lifetime: std.bytes.load_u32_be(buf, opt.val_start + 16u64),
+        valid_lifetime: std.bytes.load_u32_be(buf, opt.val_start + 20u64),
+        opts_start: opt.val_start + 24u64,
+        opts_end: opt.val_start + opt.val_len.to_u64(),
+    }
+}
+
+@inline(always)
+pub fn RawOptionV6.as_ia_prefix_view(opt: RawOptionV6, buf: [u8]) -> IaPrefixView fails { DhcpError } {
+    if opt.val_len < 25u16 {
+        fail .InvalidOptionLength { code: opt.code, expected: 25u16, got: opt.val_len }
+    }
+    let prefix_len: u8 = buf[opt.val_start + 8u64]
+    if prefix_len > 128u8 {
+        fail .InvalidPrefixLength { prefix_len }
+    }
+    IaPrefixView {
+        preferred_lifetime: std.bytes.load_u32_be(buf, opt.val_start),
+        valid_lifetime: std.bytes.load_u32_be(buf, opt.val_start + 4u64),
+        prefix_len,
+        prefix: Ipv6Addr.load_be(buf, opt.val_start + 9u64),
+        opts_start: opt.val_start + 25u64,
+        opts_end: opt.val_start + opt.val_len.to_u64(),
+    }
+}
+
+@inline(always)
+pub fn RawOptionV6.as_oro_iter(opt: RawOptionV6) -> OroIter fails { DhcpError } {
+    OroIter.new(opt.val_start, opt.val_len.to_u64())?
+}
+
+@inline(always)
+pub fn RawOptionV6.as_preference(opt: RawOptionV6, buf: [u8]) -> u8 fails { DhcpError } {
+    if opt.val_len != 1u16 {
+        fail .InvalidOptionLength { code: opt.code, expected: 1u16, got: opt.val_len }
+    }
+    buf[opt.val_start]
+}
+
+@inline(always)
+pub fn RawOptionV6.as_elapsed_time(opt: RawOptionV6, buf: [u8]) -> u16 fails { DhcpError } {
+    if opt.val_len != 2u16 {
+        fail .InvalidOptionLength { code: opt.code, expected: 2u16, got: opt.val_len }
+    }
+    std.bytes.load_u16_be(buf, opt.val_start)
+}
+
+@inline(always)
+pub fn RawOptionV6.as_server_unicast(opt: RawOptionV6, buf: [u8]) -> Ipv6Addr fails { DhcpError } {
+    if opt.val_len != 16u16 {
+        fail .InvalidOptionLength { code: opt.code, expected: 16u16, got: opt.val_len }
+    }
+    Ipv6Addr.load_be(buf, opt.val_start)
+}
+
+@inline(always)
+pub fn RawOptionV6.as_status_code_view(opt: RawOptionV6, buf: [u8]) -> StatusCodeView fails { DhcpError } {
+    if opt.val_len < 2u16 {
+        fail .InvalidOptionLength { code: opt.code, expected: 2u16, got: opt.val_len }
+    }
+    let msg_start: u64 = opt.val_start + 2u64
+    let msg_len: u64 = (opt.val_len - 2u16).to_u64()
+    if msg_len > 0u64 {
+        std.bytes.validate_utf8(buf[msg_start..msg_start + msg_len]) catch {
+            std.Malformed { .. } => fail .InvalidUtf8 { offset: msg_start },
+        }
+    }
+    StatusCodeView {
+        status: StatusV6.from_u16(std.bytes.load_u16_be(buf, opt.val_start)),
+        message_span: ByteSpan { start: msg_start, len: msg_len },
+    }
+}
+
+@inline(always)
+pub fn RawOptionV6.as_dns_servers_iter(opt: RawOptionV6) -> Ipv6ListIter fails { DhcpError } {
+    Ipv6ListIter.new(opt.val_start, opt.val_len.to_u64(), opt.code)?
+}
+
+@inline(always)
+pub fn RawOptionV6.as_domain_list_iter(opt: RawOptionV6) -> DomainListIter {
+    DomainListIter.new(opt.val_start, opt.val_len.to_u64())
+}
+
+@inline(always)
+pub fn RawOptionV6.as_u32(opt: RawOptionV6, buf: [u8]) -> u32 fails { DhcpError } {
+    if opt.val_len != 4u16 {
+        fail .InvalidOptionLength { code: opt.code, expected: 4u16, got: opt.val_len }
+    }
+    std.bytes.load_u32_be(buf, opt.val_start)
+}
+
+// ---------------------------------------------------------------------------
+// Owned DHCPv6 DUID, Options, Messages & Relay Packets
+// ---------------------------------------------------------------------------
+
+/// Owned typed DHCP Unique Identifier (RFC 8415 Section 11).
+@derive(Eq)
+pub enum Duid {
+    Llt { hw_type: u16, time: u32, link_layer: Vec<u8> },
+    En { enterprise_num: u32, id: Vec<u8> },
+    Ll { hw_type: u16, link_layer: Vec<u8> },
+    Uuid([u8; 16]),
+    Unknown { duid_type: u16, data: Vec<u8> },
+}
+
+pub fn Duid.decode(raw: [u8]) -> Duid fails { DhcpError } {
+    let view: DuidView = parse_duid_view(raw, 0u64, raw.len())?
+    match view {
+        .Llt { hw_type, time, link_layer } => .Llt {
+            hw_type,
+            time,
+            link_layer: link_layer.slice(raw).to_vec(),
+        },
+        .En { enterprise_num, id } => .En {
+            enterprise_num,
+            id: id.slice(raw).to_vec(),
+        },
+        .Ll { hw_type, link_layer } => .Ll {
+            hw_type,
+            link_layer: link_layer.slice(raw).to_vec(),
+        },
+        .Uuid { uuid_span } => {
+            let s: [u8] = uuid_span.slice(raw)
+            .Uuid([
+                s[0u64], s[1u64], s[2u64], s[3u64],
+                s[4u64], s[5u64], s[6u64], s[7u64],
+                s[8u64], s[9u64], s[10u64], s[11u64],
+                s[12u64], s[13u64], s[14u64], s[15u64],
+            ])
+        },
+        .Unknown { duid_type, data } => .Unknown {
+            duid_type,
+            data: data.slice(raw).to_vec(),
+        },
+    }
+}
+
+pub fn Duid.encode_into(d: Duid, mut out: std.bytes.Bytes) {
+    match d {
+        .Llt { hw_type, time, link_layer } => {
+            out.push_u16_be(DUID_LLT)
+            out.push_u16_be(hw_type)
+            out.push_u32_be(time)
+            out.push_bytes(link_layer.view_of())
+        },
+        .En { enterprise_num, id } => {
+            out.push_u16_be(DUID_EN)
+            out.push_u32_be(enterprise_num)
+            out.push_bytes(id.view_of())
+        },
+        .Ll { hw_type, link_layer } => {
+            out.push_u16_be(DUID_LL)
+            out.push_u16_be(hw_type)
+            out.push_bytes(link_layer.view_of())
+        },
+        .Uuid(bytes) => {
+            out.push_u16_be(DUID_UUID)
+            out.push_bytes(bytes)
+        },
+        .Unknown { duid_type, data } => {
+            out.push_u16_be(duid_type)
+            out.push_bytes(data.view_of())
+        },
+    }
+}
+
+pub fn Duid.to_bytes(d: Duid) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(20u64)
+    d.encode_into(mut b)
+    b.into_vec()
+}
+
+/// Owned DHCPv6 Option 3 (`IA_NA`).
+@derive(Eq)
+pub struct IaNa {
+    pub iaid: u32
+    pub t1: u32
+    pub t2: u32
+    pub opts: Vec<DhcpOptionV6>
+}
+
+/// Owned DHCPv6 Option 4 (`IA_TA`).
+@derive(Eq)
+pub struct IaTa {
+    pub iaid: u32
+    pub opts: Vec<DhcpOptionV6>
+}
+
+/// Owned DHCPv6 Option 5 (`IA_ADDR`).
+@derive(Eq)
+pub struct IaAddr {
+    pub addr: Ipv6Addr
+    pub preferred_lifetime: u32
+    pub valid_lifetime: u32
+    pub opts: Vec<DhcpOptionV6>
+}
+
+/// Owned DHCPv6 Option 25 (`IA_PD`).
+@derive(Eq)
+pub struct IaPd {
+    pub iaid: u32
+    pub t1: u32
+    pub t2: u32
+    pub opts: Vec<DhcpOptionV6>
+}
+
+/// Owned DHCPv6 Option 26 (`IA_PREFIX`).
+@derive(Eq)
+pub struct IaPrefix {
+    pub preferred_lifetime: u32
+    pub valid_lifetime: u32
+    pub prefix_len: u8
+    pub prefix: Ipv6Addr
+    pub opts: Vec<DhcpOptionV6>
+}
+
+/// Owned DHCPv6 Option 13 (`StatusCode`).
+@derive(Eq, Show)
+pub struct StatusCodeV6 {
+    pub status: StatusV6
+    pub message: str
+}
+
+/// Owned DHCPv6 client/server message (RFC 8415 Section 8).
+@derive(Eq)
+pub struct MessageV6 {
+    pub msg_type: MessageTypeV6
+    pub xid: [u8; 3]
+    pub opts: Vec<DhcpOptionV6>
+}
+
+pub fn MessageV6.new(msg_type: MessageTypeV6, xid: [u8; 3]) -> MessageV6 {
+    MessageV6 { msg_type, xid, opts: [] }
+}
+
+pub fn MessageV6.xid_u32(m: MessageV6) -> u32 {
+    (m.xid[0u64].to_u32() << 16u32) | (m.xid[1u64].to_u32() << 8u32) | m.xid[2u64].to_u32()
+}
+
+/// Owned DHCPv6 Relay-Forw / Relay-Repl message (RFC 8415 Section 9).
+@derive(Eq)
+pub struct RelayMessageV6 {
+    pub msg_type: MessageTypeV6
+    pub hop_count: u8
+    pub link_addr: Ipv6Addr
+    pub peer_addr: Ipv6Addr
+    pub opts: Vec<DhcpOptionV6>
+}
+
+/// Top-level or relay-encapsulated DHCPv6 packet.
+@derive(Eq)
+pub enum PacketV6 {
+    ClientServer(MessageV6),
+    Relay(RelayMessageV6),
+}
+
+/// Typed DHCPv6 option (RFC 8415 / RFC 3646 / RFC 3633).
+@derive(Eq)
+pub enum DhcpOptionV6 {
+    ClientId(Vec<u8>),
+    ServerId(Vec<u8>),
+    IaNa(IaNa),
+    IaTa(IaTa),
+    IaAddr(IaAddr),
+    Oro(Vec<u16>),
+    Preference(u8),
+    ElapsedTime(u16),
+    RelayMsg(Box<PacketV6>),
+    ServerUnicast(Ipv6Addr),
+    StatusCode(StatusCodeV6),
+    RapidCommit,
+    InterfaceId(Vec<u8>),
+    ReconfMsg(MessageTypeV6),
+    ReconfAccept,
+    DnsServers(Vec<Ipv6Addr>),
+    DomainList(Vec<str>),
+    IaPd(IaPd),
+    IaPrefix(IaPrefix),
+    InfoRefreshTime(u32),
+    SolMaxRt(u32),
+    InfMaxRt(u32),
+    Unknown { code: u16, data: Vec<u8> },
+}
+
+pub fn DhcpOptionV6.code(opt: DhcpOptionV6) -> u16 {
+    match opt {
+        .ClientId(_) => OPT6_CLIENT_ID,
+        .ServerId(_) => OPT6_SERVER_ID,
+        .IaNa(_) => OPT6_IA_NA,
+        .IaTa(_) => OPT6_IA_TA,
+        .IaAddr(_) => OPT6_IA_ADDR,
+        .Oro(_) => OPT6_ORO,
+        .Preference(_) => OPT6_PREFERENCE,
+        .ElapsedTime(_) => OPT6_ELAPSED_TIME,
+        .RelayMsg(_) => OPT6_RELAY_MSG,
+        .ServerUnicast(_) => OPT6_SERVER_UNICAST,
+        .StatusCode(_) => OPT6_STATUS_CODE,
+        .RapidCommit => OPT6_RAPID_COMMIT,
+        .InterfaceId(_) => OPT6_INTERFACE_ID,
+        .ReconfMsg(_) => OPT6_RECONF_MSG,
+        .ReconfAccept => OPT6_RECONF_ACCEPT,
+        .DnsServers(_) => OPT6_DNS_SERVERS,
+        .DomainList(_) => OPT6_DOMAIN_LIST,
+        .IaPd(_) => OPT6_IA_PD,
+        .IaPrefix(_) => OPT6_IA_PREFIX,
+        .InfoRefreshTime(_) => OPT6_INFO_REFRESH_TIME,
+        .SolMaxRt(_) => OPT6_SOL_MAX_RT,
+        .InfMaxRt(_) => OPT6_INF_MAX_RT,
+        .Unknown { code, .. } => code,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Owned DHCPv6 Decoding (with V6_MAX_DEPTH = 16 recursion guard)
+// ---------------------------------------------------------------------------
+
+priv fn decode_v6_options_depth(
+    buf: [u8],
+    start: u64,
+    end: u64,
+    depth: u8,
+) -> Vec<DhcpOptionV6> fails { DhcpError } {
+    if depth > V6_MAX_DEPTH {
+        fail .DepthLimitExceeded { max_depth: V6_MAX_DEPTH }
+    }
+    let it: OptionIterV6 = OptionIterV6.new(start, end)
+    let opts: Vec<DhcpOptionV6> = []
+    loop {
+        let .Some(raw) = it.next(buf)? else { break }
+        let opt: DhcpOptionV6 = match raw.code {
+            1u16 => .ClientId(raw.value(buf).to_vec()),
+            2u16 => .ServerId(raw.value(buf).to_vec()),
+            3u16 => {
+                let v: IaHeaderView = raw.as_ia_header_view(buf)?
+                let sub: Vec<DhcpOptionV6> = decode_v6_options_depth(buf, v.opts_start, v.opts_end, depth + 1u8)?
+                .IaNa(IaNa { iaid: v.iaid, t1: v.t1, t2: v.t2, opts: move sub })
+            },
+            4u16 => {
+                let v: IaTaView = raw.as_ia_ta_view(buf)?
+                let sub: Vec<DhcpOptionV6> = decode_v6_options_depth(buf, v.opts_start, v.opts_end, depth + 1u8)?
+                .IaTa(IaTa { iaid: v.iaid, opts: move sub })
+            },
+            5u16 => {
+                let v: IaAddrView = raw.as_ia_addr_view(buf)?
+                let sub: Vec<DhcpOptionV6> = decode_v6_options_depth(buf, v.opts_start, v.opts_end, depth + 1u8)?
+                .IaAddr(IaAddr {
+                    addr: v.addr,
+                    preferred_lifetime: v.preferred_lifetime,
+                    valid_lifetime: v.valid_lifetime,
+                    opts: move sub,
+                })
+            },
+            6u16 => {
+                let oit: OroIter = raw.as_oro_iter()?
+                let codes: Vec<u16> = Vec.with_capacity<u16>(oit.count())
+                loop {
+                    let .Some(c) = oit.next(buf) else { break }
+                    codes.push(c)
+                }
+                .Oro(move codes)
+            },
+            7u16 => .Preference(raw.as_preference(buf)?),
+            8u16 => .ElapsedTime(raw.as_elapsed_time(buf)?),
+            9u16 => {
+                let inner: PacketV6 = decode_packet_v6_depth(raw.value(buf), depth + 1u8)?
+                .RelayMsg(Box.new(move inner))
+            },
+            12u16 => .ServerUnicast(raw.as_server_unicast(buf)?),
+            13u16 => {
+                let sv: StatusCodeView = raw.as_status_code_view(buf)?
+                let msg: str = if sv.message_span.is_empty() {
+                    ""
+                } else {
+                    std.text.from_utf8_slice(sv.message_span.slice(buf)) catch {
+                        std.Malformed { .. } => fail .InvalidUtf8 { offset: sv.message_span.start },
+                    }
+                }
+                .StatusCode(StatusCodeV6 { status: sv.status, message: move msg })
+            },
+            14u16 => {
+                if raw.val_len != 0u16 {
+                    fail .InvalidOptionLength { code: OPT6_RAPID_COMMIT, expected: 0u16, got: raw.val_len }
+                }
+                .RapidCommit
+            },
+            18u16 => .InterfaceId(raw.value(buf).to_vec()),
+            19u16 => .ReconfMsg(MessageTypeV6.from_u8(raw.as_preference(buf)?)),
+            20u16 => {
+                if raw.val_len != 0u16 {
+                    fail .InvalidOptionLength { code: OPT6_RECONF_ACCEPT, expected: 0u16, got: raw.val_len }
+                }
+                .ReconfAccept
+            },
+            23u16 => {
+                let dit: Ipv6ListIter = raw.as_dns_servers_iter()?
+                let addrs: Vec<Ipv6Addr> = Vec.with_capacity<Ipv6Addr>(dit.count())
+                loop {
+                    let .Some(ip) = dit.next(buf) else { break }
+                    addrs.push(ip)
+                }
+                .DnsServers(move addrs)
+            },
+            24u16 => .DomainList(decode_domain_list(raw.value(buf), false)?),
+            25u16 => {
+                let v: IaHeaderView = raw.as_ia_header_view(buf)?
+                let sub: Vec<DhcpOptionV6> = decode_v6_options_depth(buf, v.opts_start, v.opts_end, depth + 1u8)?
+                .IaPd(IaPd { iaid: v.iaid, t1: v.t1, t2: v.t2, opts: move sub })
+            },
+            26u16 => {
+                let v: IaPrefixView = raw.as_ia_prefix_view(buf)?
+                let sub: Vec<DhcpOptionV6> = decode_v6_options_depth(buf, v.opts_start, v.opts_end, depth + 1u8)?
+                .IaPrefix(IaPrefix {
+                    preferred_lifetime: v.preferred_lifetime,
+                    valid_lifetime: v.valid_lifetime,
+                    prefix_len: v.prefix_len,
+                    prefix: v.prefix,
+                    opts: move sub,
+                })
+            },
+            32u16 => .InfoRefreshTime(raw.as_u32(buf)?),
+            82u16 => .SolMaxRt(raw.as_u32(buf)?),
+            83u16 => .InfMaxRt(raw.as_u32(buf)?),
+            other => .Unknown { code: other, data: raw.value(buf).to_vec() },
+        }
+        opts.push(move opt)
+    }
+    opts
+}
+
+priv fn decode_packet_v6_depth(buf: [u8], depth: u8) -> PacketV6 fails { DhcpError } {
+    if depth > V6_MAX_DEPTH {
+        fail .DepthLimitExceeded { max_depth: V6_MAX_DEPTH }
+    }
+    if buf.len() == 0u64 {
+        fail .UnexpectedEof { offset: 0u64, needed: V6_HEADER_LEN }
+    }
+    let mt: MessageTypeV6 = MessageTypeV6.from_u8(buf[0u64])
+    if mt.is_relay() {
+        let rh: RelayHeaderV6 = parse_relay_header_v6(buf)?
+        let opts: Vec<DhcpOptionV6> = decode_v6_options_depth(buf, V6_RELAY_HEADER_LEN, buf.len(), depth)?
+        .Relay(RelayMessageV6 {
+            msg_type: rh.msg_type,
+            hop_count: rh.hop_count,
+            link_addr: rh.link_addr,
+            peer_addr: rh.peer_addr,
+            opts: move opts,
+        })
+    } else {
+        let h: HeaderV6 = parse_header_v6(buf)?
+        let opts: Vec<DhcpOptionV6> = decode_v6_options_depth(buf, V6_HEADER_LEN, buf.len(), depth)?
+        .ClientServer(MessageV6 {
+            msg_type: h.msg_type,
+            xid: h.xid,
+            opts: move opts,
+        })
+    }
+}
+
+/// Decodes a DHCPv6 client/server `MessageV6` (rejecting RelayForw/RelayRepl).
+pub fn decode_v6(buf: [u8]) -> MessageV6 fails { DhcpError } {
+    let h: HeaderV6 = parse_header_v6(buf)?
+    let opts: Vec<DhcpOptionV6> = decode_v6_options_depth(buf, V6_HEADER_LEN, buf.len(), 0u8)?
+    MessageV6 { msg_type: h.msg_type, xid: h.xid, opts: move opts }
+}
+
+/// Decodes a DHCPv6 `RelayMessageV6` (RelayForw=12 or RelayRepl=13), including nested `RelayMsg (9)` up to `V6_MAX_DEPTH`.
+pub fn decode_relay_v6(buf: [u8]) -> RelayMessageV6 fails { DhcpError } {
+    let rh: RelayHeaderV6 = parse_relay_header_v6(buf)?
+    let opts: Vec<DhcpOptionV6> = decode_v6_options_depth(buf, V6_RELAY_HEADER_LEN, buf.len(), 0u8)?
+    RelayMessageV6 {
+        msg_type: rh.msg_type,
+        hop_count: rh.hop_count,
+        link_addr: rh.link_addr,
+        peer_addr: rh.peer_addr,
+        opts: move opts,
+    }
+}
+
+/// Decodes any DHCPv6 packet (either client/server or relay, auto-detected from byte 0).
+pub fn decode_packet_v6(buf: [u8]) -> PacketV6 fails { DhcpError } {
+    decode_packet_v6_depth(buf, 0u8)?
+}
+
+// ---------------------------------------------------------------------------
+// DHCPv6 Encoding (`encode_v6_into`, `encode_v6`, `encode_relay_v6_into`, `encode_packet_v6_into`)
+// ---------------------------------------------------------------------------
+
+priv fn check_v6_opt_len(code: u16, len: u64) -> u16 fails { DhcpError } {
+    if len > 65535u64 {
+        fail .OptionTooLarge { code, len }
+    }
+    len.to_u16()
+}
+
+priv fn encode_v6_options_depth(
+    opts: Vec<DhcpOptionV6>,
+    mut out: std.bytes.Bytes,
+    depth: u8,
+) fails { DhcpError } {
+    if depth > V6_MAX_DEPTH {
+        fail .DepthLimitExceeded { max_depth: V6_MAX_DEPTH }
+    }
+    let i: u64 = 0u64
+    while i < opts.len() {
+        let opt_code: u16 = opts[i].code()
+        out.push_u16_be(opt_code)
+        let len_pos: u64 = out.len()
+        out.push_u16_be(0u16)
+        let body_start: u64 = out.len()
+
+        match opts[i] {
+            .ClientId(duid) | .ServerId(duid) | .InterfaceId(duid) => {
+                out.push_bytes(duid.view_of())
+            },
+            .IaNa(ia) => {
+                out.push_u32_be(ia.iaid)
+                out.push_u32_be(ia.t1)
+                out.push_u32_be(ia.t2)
+                encode_v6_options_depth(ia.opts, mut out, depth + 1u8)?
+            },
+            .IaTa(ia) => {
+                out.push_u32_be(ia.iaid)
+                encode_v6_options_depth(ia.opts, mut out, depth + 1u8)?
+            },
+            .IaAddr(ia) => {
+                ia.addr.push_be(mut out)
+                out.push_u32_be(ia.preferred_lifetime)
+                out.push_u32_be(ia.valid_lifetime)
+                encode_v6_options_depth(ia.opts, mut out, depth + 1u8)?
+            },
+            .Oro(codes) => {
+                let j: u64 = 0u64
+                while j < codes.len() {
+                    out.push_u16_be(codes[j])
+                    j += 1u64
+                }
+            },
+            .Preference(p) => out.push_byte(p),
+            .ElapsedTime(t) => out.push_u16_be(t),
+            .RelayMsg(pkt) => {
+                encode_packet_v6_depth(pkt.view(), mut out, depth + 1u8)?
+            },
+            .ServerUnicast(ip) => ip.push_be(mut out),
+            .StatusCode(sc) => {
+                out.push_u16_be(sc.status.to_u16())
+                out.push_str(sc.message)
+            },
+            .RapidCommit | .ReconfAccept => (),
+            .ReconfMsg(mt) => out.push_byte(mt.to_u8()),
+            .DnsServers(addrs) => {
+                let j: u64 = 0u64
+                while j < addrs.len() {
+                    addrs[j].push_be(mut out)
+                    j += 1u64
+                }
+            },
+            .DomainList(names) => encode_domain_list_into(names, mut out)?,
+            .IaPd(pd) => {
+                out.push_u32_be(pd.iaid)
+                out.push_u32_be(pd.t1)
+                out.push_u32_be(pd.t2)
+                encode_v6_options_depth(pd.opts, mut out, depth + 1u8)?
+            },
+            .IaPrefix(pf) => {
+                if pf.prefix_len > 128u8 {
+                    fail .InvalidPrefixLength { prefix_len: pf.prefix_len }
+                }
+                out.push_u32_be(pf.preferred_lifetime)
+                out.push_u32_be(pf.valid_lifetime)
+                out.push_byte(pf.prefix_len)
+                pf.prefix.push_be(mut out)
+                encode_v6_options_depth(pf.opts, mut out, depth + 1u8)?
+            },
+            .InfoRefreshTime(v) | .SolMaxRt(v) | .InfMaxRt(v) => out.push_u32_be(v),
+            .Unknown { data, .. } => out.push_bytes(data.view_of()),
+        }
+
+        let body_len: u16 = check_v6_opt_len(opt_code, out.len() - body_start)?
+        out.put_u16_be(len_pos, body_len)
+        i += 1u64
+    }
+}
+
+priv fn encode_packet_v6_depth(
+    pkt: PacketV6,
+    mut out: std.bytes.Bytes,
+    depth: u8,
+) fails { DhcpError } {
+    if depth > V6_MAX_DEPTH {
+        fail .DepthLimitExceeded { max_depth: V6_MAX_DEPTH }
+    }
+    match pkt {
+        .ClientServer(m) => {
+            out.push_byte(m.msg_type.to_u8())
+            out.push_byte(m.xid[0u64])
+            out.push_byte(m.xid[1u64])
+            out.push_byte(m.xid[2u64])
+            encode_v6_options_depth(m.opts, mut out, depth)?
+        },
+        .Relay(r) => {
+            out.push_byte(r.msg_type.to_u8())
+            out.push_byte(r.hop_count)
+            r.link_addr.push_be(mut out)
+            r.peer_addr.push_be(mut out)
+            encode_v6_options_depth(r.opts, mut out, depth)?
+        },
+    }
+}
+
+/// Encodes a DHCPv6 `MessageV6` directly into an existing `std.bytes.Bytes` buffer (single-pass length backpatching).
+pub fn encode_v6_into(msg: MessageV6, mut out: std.bytes.Bytes) fails { DhcpError } {
+    out.push_byte(msg.msg_type.to_u8())
+    out.push_byte(msg.xid[0u64])
+    out.push_byte(msg.xid[1u64])
+    out.push_byte(msg.xid[2u64])
+    encode_v6_options_depth(msg.opts, mut out, 0u8)?
+}
+
+/// Encodes a DHCPv6 `MessageV6` into a newly allocated `Vec<u8>`.
+pub fn encode_v6(msg: MessageV6) -> Vec<u8> fails { DhcpError } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+    encode_v6_into(msg, mut out)?
+    out.into_vec()
+}
+
+/// Encodes a DHCPv6 `RelayMessageV6` into an existing `std.bytes.Bytes` buffer.
+pub fn encode_relay_v6_into(msg: RelayMessageV6, mut out: std.bytes.Bytes) fails { DhcpError } {
+    out.push_byte(msg.msg_type.to_u8())
+    out.push_byte(msg.hop_count)
+    msg.link_addr.push_be(mut out)
+    msg.peer_addr.push_be(mut out)
+    encode_v6_options_depth(msg.opts, mut out, 0u8)?
+}
+
+/// Encodes a `PacketV6` (client/server or relay) into an existing `std.bytes.Bytes` buffer.
+pub fn encode_packet_v6_into(pkt: PacketV6, mut out: std.bytes.Bytes) fails { DhcpError } {
+    encode_packet_v6_depth(pkt, mut out, 0u8)?
+}
+
+/// Encodes a `PacketV6` (client/server or relay) into a newly allocated `Vec<u8>`.
+pub fn encode_packet_v6(pkt: PacketV6) -> Vec<u8> fails { DhcpError } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+    encode_packet_v6_depth(pkt, mut out, 0u8)?
+    out.into_vec()
+}

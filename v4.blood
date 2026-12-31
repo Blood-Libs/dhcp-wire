@@ -1,0 +1,1489 @@
+/// DHCPv4 binary wire codec conforming to RFC 2131, RFC 2132, RFC 3046 (Option 82),
+/// RFC 3396 (long option splitting & concatenation), RFC 3442 (Option 121 Classless
+/// Static Routes), RFC 3527 (Link Selection), and RFC 4702 (Option 81 Client FQDN).
+///
+/// Provides both:
+/// - Zero-allocation streaming APIs (`parse_header_v4`, `OptionIterV4`, `RelaySubOptIter`,
+///   `ClasslessRouteIter`, `ClientFqdnView`, `Ipv4ListIter`) proven `@budget(max_heap_allocs: 0)`
+/// - Full owned typed `MessageV4` / `DhcpOptionV4` decode & encode (`decode_v4`, `encode_v4`,
+///   `encode_v4_into`).
+namespace dhcp_wire
+
+/// Length of the fixed DHCPv4 BOOTP header preceding the 4-byte magic cookie.
+pub const V4_HEADER_LEN: u64 = 236u64
+
+/// Minimum DHCPv4 message length including the 4-byte magic cookie (`236 + 4`).
+pub const V4_FIXED_LEN: u64 = 240u64
+
+/// DHCPv4 magic cookie (`99, 130, 83, 99` = `0x63825363`).
+pub const V4_MAGIC_COOKIE: u32 = 0x6382_5363u32
+
+/// Maximum length of the hardware address field `chaddr` in bytes.
+pub const V4_CHADDR_MAX: u64 = 16u64
+
+/// Offset and size of the `sname` field in the DHCPv4 header.
+pub const V4_SNAME_OFFSET: u64 = 44u64
+pub const V4_SNAME_LEN: u64 = 64u64
+
+/// Offset and size of the `file` field in the DHCPv4 header.
+pub const V4_FILE_OFFSET: u64 = 108u64
+pub const V4_FILE_LEN: u64 = 128u64
+
+/// Default DHCPv4 UDP server and client ports.
+pub const V4_SERVER_PORT: u16 = 67u16
+pub const V4_CLIENT_PORT: u16 = 68u16
+
+/// Broadcast flag bit mask in the 16-bit DHCPv4 `flags` header field.
+pub const V4_FLAG_BROADCAST: u16 = 0x8000u16
+
+// ---------------------------------------------------------------------------
+// Standard DHCPv4 Option Codes (RFC 2132 & Extensions)
+// ---------------------------------------------------------------------------
+
+pub const OPT4_PAD: u8 = 0u8
+pub const OPT4_SUBNET_MASK: u8 = 1u8
+pub const OPT4_TIME_OFFSET: u8 = 2u8
+pub const OPT4_ROUTER: u8 = 3u8
+pub const OPT4_TIME_SERVER: u8 = 4u8
+pub const OPT4_NAME_SERVER: u8 = 5u8
+pub const OPT4_DOMAIN_NAME_SERVER: u8 = 6u8
+pub const OPT4_LOG_SERVER: u8 = 7u8
+pub const OPT4_HOSTNAME: u8 = 12u8
+pub const OPT4_BOOT_FILE_SIZE: u8 = 13u8
+pub const OPT4_DOMAIN_NAME: u8 = 15u8
+pub const OPT4_SWAP_SERVER: u8 = 16u8
+pub const OPT4_ROOT_PATH: u8 = 17u8
+pub const OPT4_IP_FORWARDING: u8 = 19u8
+pub const OPT4_NON_LOCAL_SRC_ROUTING: u8 = 20u8
+pub const OPT4_MAX_DATAGRAM_SIZE: u8 = 22u8
+pub const OPT4_DEFAULT_IP_TTL: u8 = 23u8
+pub const OPT4_INTERFACE_MTU: u8 = 26u8
+pub const OPT4_ALL_SUBNETS_LOCAL: u8 = 27u8
+pub const OPT4_BROADCAST_ADDR: u8 = 28u8
+pub const OPT4_ROUTER_SOLICITATION_ADDR: u8 = 32u8
+pub const OPT4_ARP_CACHE_TIMEOUT: u8 = 35u8
+pub const OPT4_NIS_DOMAIN: u8 = 40u8
+pub const OPT4_NIS_SERVERS: u8 = 41u8
+pub const OPT4_NTP_SERVERS: u8 = 42u8
+pub const OPT4_VENDOR_EXTENSIONS: u8 = 43u8
+pub const OPT4_NETBIOS_NAME_SERVERS: u8 = 44u8
+pub const OPT4_NETBIOS_NODE_TYPE: u8 = 46u8
+pub const OPT4_REQUESTED_IP_ADDRESS: u8 = 50u8
+pub const OPT4_ADDRESS_LEASE_TIME: u8 = 51u8
+pub const OPT4_OPTION_OVERLOAD: u8 = 52u8
+pub const OPT4_MESSAGE_TYPE: u8 = 53u8
+pub const OPT4_SERVER_IDENTIFIER: u8 = 54u8
+pub const OPT4_PARAMETER_REQUEST_LIST: u8 = 55u8
+pub const OPT4_MESSAGE: u8 = 56u8
+pub const OPT4_MAX_MESSAGE_SIZE: u8 = 57u8
+pub const OPT4_RENEWAL: u8 = 58u8
+pub const OPT4_REBINDING: u8 = 59u8
+pub const OPT4_CLASS_IDENTIFIER: u8 = 60u8
+pub const OPT4_CLIENT_IDENTIFIER: u8 = 61u8
+pub const OPT4_TFTP_SERVER_NAME: u8 = 66u8
+pub const OPT4_BOOTFILE_NAME: u8 = 67u8
+pub const OPT4_RAPID_COMMIT: u8 = 80u8
+pub const OPT4_CLIENT_FQDN: u8 = 81u8
+pub const OPT4_RELAY_AGENT_INFO: u8 = 82u8
+pub const OPT4_CLIENT_SYSTEM_ARCH: u8 = 93u8
+pub const OPT4_TIMEZONE_POSIX: u8 = 100u8
+pub const OPT4_TIMEZONE_DB: u8 = 101u8
+pub const OPT4_IPV6_ONLY_PREFERRED: u8 = 108u8
+pub const OPT4_CAPTIVE_PORTAL: u8 = 114u8
+pub const OPT4_SUBNET_SELECTION: u8 = 118u8
+pub const OPT4_DOMAIN_SEARCH: u8 = 119u8
+pub const OPT4_CLASSLESS_STATIC_ROUTE: u8 = 121u8
+pub const OPT4_TFTP_SERVER_ADDRESS: u8 = 150u8
+pub const OPT4_END: u8 = 255u8
+
+// Relay Agent Information (Option 82) sub-option codes (RFC 3046 / 3527 / 3993 / 5010 / 5107)
+pub const RELAY4_CIRCUIT_ID: u8 = 1u8
+pub const RELAY4_REMOTE_ID: u8 = 2u8
+pub const RELAY4_DOCSIS_DEVICE_CLASS: u8 = 4u8
+pub const RELAY4_LINK_SELECTION: u8 = 5u8
+pub const RELAY4_SUBSCRIBER_ID: u8 = 6u8
+pub const RELAY4_RELAY_AGENT_FLAGS: u8 = 10u8
+pub const RELAY4_SERVER_ID_OVERRIDE: u8 = 11u8
+
+// ---------------------------------------------------------------------------
+// Header Enum & Flag Types (Copy, zero-alloc)
+// ---------------------------------------------------------------------------
+
+/// BOOTP / DHCPv4 message op code (RFC 2131 Section 2).
+@derive(Copy, Eq, Show)
+pub enum Opcode {
+    BootRequest,
+    BootReply,
+    Unknown(u8),
+}
+
+@inline(always)
+pub fn Opcode.from_u8(raw: u8) -> Opcode {
+    match raw {
+        1u8 => .BootRequest,
+        2u8 => .BootReply,
+        other => .Unknown(other),
+    }
+}
+
+@inline(always)
+pub fn Opcode.to_u8(op: Opcode) -> u8 {
+    match op {
+        .BootRequest => 1u8,
+        .BootReply => 2u8,
+        .Unknown(v) => v,
+    }
+}
+
+/// Hardware address type (`htype`, RFC 1700 / IANA ARP Hardware Types).
+@derive(Copy, Eq, Show)
+pub enum HType {
+    Ethernet,
+    ExperimentalEthernet,
+    Ieee802,
+    Arcnet,
+    FrameRelay,
+    FibreChannel,
+    SerialLine,
+    Infiniband,
+    PureIp,
+    Unknown(u8),
+}
+
+@inline(always)
+pub fn HType.from_u8(raw: u8) -> HType {
+    match raw {
+        1u8 => .Ethernet,
+        2u8 => .ExperimentalEthernet,
+        6u8 => .Ieee802,
+        7u8 => .Arcnet,
+        15u8 => .FrameRelay,
+        18u8 => .FibreChannel,
+        20u8 => .SerialLine,
+        32u8 => .Infiniband,
+        35u8 => .PureIp,
+        other => .Unknown(other),
+    }
+}
+
+@inline(always)
+pub fn HType.to_u8(ht: HType) -> u8 {
+    match ht {
+        .Ethernet => 1u8,
+        .ExperimentalEthernet => 2u8,
+        .Ieee802 => 6u8,
+        .Arcnet => 7u8,
+        .FrameRelay => 15u8,
+        .FibreChannel => 18u8,
+        .SerialLine => 20u8,
+        .Infiniband => 32u8,
+        .PureIp => 35u8,
+        .Unknown(v) => v,
+    }
+}
+
+/// DHCPv4 16-bit flags field (bit 15 = Broadcast).
+@derive(Copy, Eq, Show)
+pub struct FlagsV4 {
+    pub raw: u16
+}
+
+pub fn FlagsV4.new(raw: u16) -> FlagsV4 {
+    FlagsV4 { raw }
+}
+
+pub fn FlagsV4.unicast() -> FlagsV4 {
+    FlagsV4 { raw: 0u16 }
+}
+
+pub fn FlagsV4.broadcast_flag() -> FlagsV4 {
+    FlagsV4 { raw: V4_FLAG_BROADCAST }
+}
+
+@inline(always)
+pub fn FlagsV4.is_broadcast(f: FlagsV4) -> bool {
+    (f.raw & V4_FLAG_BROADCAST) != 0u16
+}
+
+@inline(always)
+pub fn FlagsV4.with_broadcast(f: FlagsV4, enabled: bool) -> FlagsV4 {
+    if enabled {
+        FlagsV4 { raw: f.raw | V4_FLAG_BROADCAST }
+    } else {
+        FlagsV4 { raw: f.raw & 0x7FFFu16 }
+    }
+}
+
+@inline(always)
+pub fn FlagsV4.to_u16(f: FlagsV4) -> u16 {
+    f.raw
+}
+
+/// DHCPv4 Message Type (Option 53, RFC 2132 Section 9.6 + RFC 3203/4388/6926/7724).
+@derive(Copy, Eq, Show)
+pub enum MessageTypeV4 {
+    Discover,
+    Offer,
+    Request,
+    Decline,
+    Ack,
+    Nak,
+    Release,
+    Inform,
+    ForceRenew,
+    LeaseQuery,
+    LeaseUnassigned,
+    LeaseUnknown,
+    LeaseActive,
+    BulkLeaseQuery,
+    LeaseQueryDone,
+    ActiveLeaseQuery,
+    LeaseQueryStatus,
+    Tls,
+    Unknown(u8),
+}
+
+@inline(always)
+pub fn MessageTypeV4.from_u8(raw: u8) -> MessageTypeV4 {
+    match raw {
+        1u8 => .Discover,
+        2u8 => .Offer,
+        3u8 => .Request,
+        4u8 => .Decline,
+        5u8 => .Ack,
+        6u8 => .Nak,
+        7u8 => .Release,
+        8u8 => .Inform,
+        9u8 => .ForceRenew,
+        10u8 => .LeaseQuery,
+        11u8 => .LeaseUnassigned,
+        12u8 => .LeaseUnknown,
+        13u8 => .LeaseActive,
+        14u8 => .BulkLeaseQuery,
+        15u8 => .LeaseQueryDone,
+        16u8 => .ActiveLeaseQuery,
+        17u8 => .LeaseQueryStatus,
+        18u8 => .Tls,
+        other => .Unknown(other),
+    }
+}
+
+@inline(always)
+pub fn MessageTypeV4.to_u8(mt: MessageTypeV4) -> u8 {
+    match mt {
+        .Discover => 1u8,
+        .Offer => 2u8,
+        .Request => 3u8,
+        .Decline => 4u8,
+        .Ack => 5u8,
+        .Nak => 6u8,
+        .Release => 7u8,
+        .Inform => 8u8,
+        .ForceRenew => 9u8,
+        .LeaseQuery => 10u8,
+        .LeaseUnassigned => 11u8,
+        .LeaseUnknown => 12u8,
+        .LeaseActive => 13u8,
+        .BulkLeaseQuery => 14u8,
+        .LeaseQueryDone => 15u8,
+        .ActiveLeaseQuery => 16u8,
+        .LeaseQueryStatus => 17u8,
+        .Tls => 18u8,
+        .Unknown(v) => v,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Allocation DHCPv4 Header View & Option Iterators
+// ---------------------------------------------------------------------------
+
+/// Fixed 236-byte DHCPv4 header decoded without heap allocation.
+/// `sname` (`[44..108]`) and `file` (`[108..236]`) stay in the source buffer;
+/// `sname_len` and `file_len` record their NUL-terminated byte lengths.
+@derive(Copy, Eq)
+pub struct HeaderV4 {
+    pub op: Opcode
+    pub htype: HType
+    pub hlen: u8
+    pub hops: u8
+    pub xid: u32
+    pub secs: u16
+    pub flags: FlagsV4
+    pub ciaddr: Ipv4Addr
+    pub yiaddr: Ipv4Addr
+    pub siaddr: Ipv4Addr
+    pub giaddr: Ipv4Addr
+    pub chaddr: [u8; 16]
+    pub sname_len: u8
+    pub file_len: u8
+}
+
+@inline(always)
+priv fn nul_len_in(buf: [u8], start: u64, max_len: u64) -> u8 {
+    let i: u64 = 0u64
+    while i < max_len {
+        if buf[start + i] == 0u8 {
+            return i.to_u8()
+        }
+        i += 1u64
+    }
+    max_len.to_u8()
+}
+
+/// Decodes the 236-byte DHCPv4 header and verifies the 4-byte magic cookie (`0x63825363`),
+/// valid `op` (`1` or `2`), and `hlen <= 16`. Performs zero heap allocations.
+pub fn parse_header_v4(buf: [u8]) -> HeaderV4 fails { DhcpError } {
+    if buf.len() < V4_FIXED_LEN {
+        fail .UnexpectedEof { offset: buf.len(), needed: V4_FIXED_LEN }
+    }
+    let op_raw: u8 = buf[0u64]
+    if op_raw != 1u8 && op_raw != 2u8 {
+        fail .InvalidOpcode { raw: op_raw }
+    }
+    let hlen: u8 = buf[2u64]
+    if hlen > 16u8 {
+        fail .InvalidHlen { hlen }
+    }
+    let cookie: u32 = std.bytes.load_u32_be(buf, V4_HEADER_LEN)
+    if cookie != V4_MAGIC_COOKIE {
+        fail .InvalidMagicCookie { got: cookie }
+    }
+    let chaddr: [u8; 16] = [
+        buf[28u64], buf[29u64], buf[30u64], buf[31u64],
+        buf[32u64], buf[33u64], buf[34u64], buf[35u64],
+        buf[36u64], buf[37u64], buf[38u64], buf[39u64],
+        buf[40u64], buf[41u64], buf[42u64], buf[43u64],
+    ]
+    let sname_len: u8 = nul_len_in(buf, V4_SNAME_OFFSET, V4_SNAME_LEN)
+    let file_len: u8 = nul_len_in(buf, V4_FILE_OFFSET, V4_FILE_LEN)
+    HeaderV4 {
+        op: Opcode.from_u8(op_raw),
+        htype: HType.from_u8(buf[1u64]),
+        hlen,
+        hops: buf[3u64],
+        xid: std.bytes.load_u32_be(buf, 4u64),
+        secs: std.bytes.load_u16_be(buf, 8u64),
+        flags: FlagsV4.new(std.bytes.load_u16_be(buf, 10u64)),
+        ciaddr: Ipv4Addr.load_be(buf, 12u64),
+        yiaddr: Ipv4Addr.load_be(buf, 16u64),
+        siaddr: Ipv4Addr.load_be(buf, 20u64),
+        giaddr: Ipv4Addr.load_be(buf, 24u64),
+        chaddr,
+        sname_len,
+        file_len,
+    }
+}
+
+/// Lenient DHCPv4 header parser: allows non-standard `op` and clamps `chaddr` accessor to `min(hlen, 16)`,
+/// still verifying `buf.len() >= 240` and magic cookie `0x63825363`.
+pub fn parse_header_v4_lenient(buf: [u8]) -> HeaderV4 fails { DhcpError } {
+    if buf.len() < V4_FIXED_LEN {
+        fail .UnexpectedEof { offset: buf.len(), needed: V4_FIXED_LEN }
+    }
+    let cookie: u32 = std.bytes.load_u32_be(buf, V4_HEADER_LEN)
+    if cookie != V4_MAGIC_COOKIE {
+        fail .InvalidMagicCookie { got: cookie }
+    }
+    let chaddr: [u8; 16] = [
+        buf[28u64], buf[29u64], buf[30u64], buf[31u64],
+        buf[32u64], buf[33u64], buf[34u64], buf[35u64],
+        buf[36u64], buf[37u64], buf[38u64], buf[39u64],
+        buf[40u64], buf[41u64], buf[42u64], buf[43u64],
+    ]
+    let sname_len: u8 = nul_len_in(buf, V4_SNAME_OFFSET, V4_SNAME_LEN)
+    let file_len: u8 = nul_len_in(buf, V4_FILE_OFFSET, V4_FILE_LEN)
+    HeaderV4 {
+        op: Opcode.from_u8(buf[0u64]),
+        htype: HType.from_u8(buf[1u64]),
+        hlen: buf[2u64],
+        hops: buf[3u64],
+        xid: std.bytes.load_u32_be(buf, 4u64),
+        secs: std.bytes.load_u16_be(buf, 8u64),
+        flags: FlagsV4.new(std.bytes.load_u16_be(buf, 10u64)),
+        ciaddr: Ipv4Addr.load_be(buf, 12u64),
+        yiaddr: Ipv4Addr.load_be(buf, 16u64),
+        siaddr: Ipv4Addr.load_be(buf, 20u64),
+        giaddr: Ipv4Addr.load_be(buf, 24u64),
+        chaddr,
+        sname_len,
+        file_len,
+    }
+}
+
+/// Active hardware address slice clamped to `min(hlen, 16)` bytes directly from `buf`.
+@inline(always)
+pub fn HeaderV4.chaddr_view(h: HeaderV4, buf: [u8]) -> [u8] from { buf } {
+    let eff: u64 = if h.hlen > 16u8 { 16u64 } else { h.hlen.to_u64() }
+    buf[28u64..28u64 + eff]
+}
+
+/// Zero-copy slice of the NUL-terminated `sname` field in `buf`.
+@inline(always)
+pub fn HeaderV4.sname_view(h: HeaderV4, buf: [u8]) -> [u8] from { buf } {
+    buf[V4_SNAME_OFFSET..V4_SNAME_OFFSET + h.sname_len.to_u64()]
+}
+
+/// Zero-copy slice of the NUL-terminated `file` field in `buf`.
+@inline(always)
+pub fn HeaderV4.file_view(h: HeaderV4, buf: [u8]) -> [u8] from { buf } {
+    buf[V4_FILE_OFFSET..V4_FILE_OFFSET + h.file_len.to_u64()]
+}
+
+/// Zero-copy TLV entry yielded by `OptionIterV4`.
+@derive(Copy, Eq, Show)
+pub struct RawOptionV4 {
+    pub code: u8
+    pub val_start: u64
+    pub val_len: u8
+}
+
+@inline(always)
+pub fn RawOptionV4.value(opt: RawOptionV4, buf: [u8]) -> [u8] from { buf } {
+    buf[opt.val_start..opt.val_start + opt.val_len.to_u64()]
+}
+
+@inline(always)
+pub fn RawOptionV4.val_end(opt: RawOptionV4) -> u64 {
+    opt.val_start + opt.val_len.to_u64()
+}
+
+/// Zero-allocation streaming cursor over DHCPv4 TLV options (`Pad=0`, `End=255`, or `code+len+value`).
+@derive(Copy, Eq, Show)
+pub struct OptionIterV4 {
+    pub pos: u64
+    pub end: u64
+    pub done: bool
+}
+
+pub fn OptionIterV4.new(start: u64, end: u64) -> OptionIterV4 {
+    OptionIterV4 { pos: start, end, done: start >= end }
+}
+
+pub fn OptionIterV4.from_slice(buf: [u8]) -> OptionIterV4 {
+    OptionIterV4 { pos: 0u64, end: buf.len(), done: buf.len() == 0u64 }
+}
+
+/// Creates a zero-allocation `OptionIterV4` positioned immediately after the 4-byte magic cookie.
+pub fn OptionIterV4.from_packet(buf: [u8]) -> OptionIterV4 fails { DhcpError } {
+    if buf.len() < V4_FIXED_LEN {
+        fail .UnexpectedEof { offset: buf.len(), needed: V4_FIXED_LEN }
+    }
+    let cookie: u32 = std.bytes.load_u32_be(buf, V4_HEADER_LEN)
+    if cookie != V4_MAGIC_COOKIE {
+        fail .InvalidMagicCookie { got: cookie }
+    }
+    OptionIterV4 { pos: V4_FIXED_LEN, end: buf.len(), done: buf.len() <= V4_FIXED_LEN }
+}
+
+/// Yields the next non-Pad TLV option span, stopping cleanly on `End (255)` or end-of-slice.
+/// Fails with `DhcpError.UnexpectedEof` if a TLV is truncated.
+pub fn OptionIterV4.next(mut it: OptionIterV4, buf: [u8]) -> Option<RawOptionV4> fails { DhcpError } {
+    if it.done {
+        return .None
+    }
+    while it.pos < it.end {
+        let code: u8 = buf[it.pos]
+        it.pos += 1u64
+        if code == OPT4_PAD {
+            continue
+        }
+        if code == OPT4_END {
+            it.done = true
+            return .None
+        }
+        if it.pos >= it.end {
+            fail .UnexpectedEof { offset: it.pos, needed: 1u64 }
+        }
+        let vlen: u8 = buf[it.pos]
+        it.pos += 1u64
+        let vlen_u64: u64 = vlen.to_u64()
+        if it.pos + vlen_u64 > it.end {
+            fail .UnexpectedEof { offset: it.pos, needed: vlen_u64 }
+        }
+        let start: u64 = it.pos
+        it.pos += vlen_u64
+        return .Some(RawOptionV4 { code, val_start: start, val_len: vlen })
+    }
+    it.done = true
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Allocation Typed Option Decoders & Sub-Iterators (v4)
+// ---------------------------------------------------------------------------
+
+@inline(always)
+pub fn RawOptionV4.as_ipv4(opt: RawOptionV4, buf: [u8]) -> Ipv4Addr fails { DhcpError } {
+    if opt.val_len != 4u8 {
+        fail .InvalidOptionLength { code: opt.code.to_u16(), expected: 4u16, got: opt.val_len.to_u16() }
+    }
+    Ipv4Addr.load_be(buf, opt.val_start)
+}
+
+@inline(always)
+pub fn RawOptionV4.as_u32(opt: RawOptionV4, buf: [u8]) -> u32 fails { DhcpError } {
+    if opt.val_len != 4u8 {
+        fail .InvalidOptionLength { code: opt.code.to_u16(), expected: 4u16, got: opt.val_len.to_u16() }
+    }
+    std.bytes.load_u32_be(buf, opt.val_start)
+}
+
+@inline(always)
+pub fn RawOptionV4.as_i32(opt: RawOptionV4, buf: [u8]) -> i32 fails { DhcpError } {
+    if opt.val_len != 4u8 {
+        fail .InvalidOptionLength { code: opt.code.to_u16(), expected: 4u16, got: opt.val_len.to_u16() }
+    }
+    std.bytes.load_i32_be(buf, opt.val_start)
+}
+
+@inline(always)
+pub fn RawOptionV4.as_u16(opt: RawOptionV4, buf: [u8]) -> u16 fails { DhcpError } {
+    if opt.val_len != 2u8 {
+        fail .InvalidOptionLength { code: opt.code.to_u16(), expected: 2u16, got: opt.val_len.to_u16() }
+    }
+    std.bytes.load_u16_be(buf, opt.val_start)
+}
+
+@inline(always)
+pub fn RawOptionV4.as_u8(opt: RawOptionV4, buf: [u8]) -> u8 fails { DhcpError } {
+    if opt.val_len != 1u8 {
+        fail .InvalidOptionLength { code: opt.code.to_u16(), expected: 1u16, got: opt.val_len.to_u16() }
+    }
+    buf[opt.val_start]
+}
+
+@inline(always)
+pub fn RawOptionV4.as_bool(opt: RawOptionV4, buf: [u8]) -> bool fails { DhcpError } {
+    let raw: u8 = opt.as_u8(buf)?
+    if raw == 0u8 {
+        false
+    } else if raw == 1u8 {
+        true
+    } else {
+        fail .InvalidBool { raw }
+    }
+}
+
+@inline(always)
+pub fn RawOptionV4.as_message_type(opt: RawOptionV4, buf: [u8]) -> MessageTypeV4 fails { DhcpError } {
+    MessageTypeV4.from_u8(opt.as_u8(buf)?)
+}
+
+@inline(always)
+pub fn RawOptionV4.validate_utf8(opt: RawOptionV4, buf: [u8]) fails { DhcpError } {
+    std.bytes.validate_utf8(buf[opt.val_start..opt.val_start + opt.val_len.to_u64()]) catch {
+        std.Malformed { .. } => fail .InvalidUtf8 { offset: opt.val_start },
+    }
+}
+
+@inline(always)
+pub fn RawOptionV4.as_ipv4_iter(opt: RawOptionV4) -> Ipv4ListIter fails { DhcpError } {
+    Ipv4ListIter.new(opt.val_start, opt.val_len.to_u64(), opt.code.to_u16())?
+}
+
+/// Zero-copy view of a DHCPv4 Option 81 Client FQDN (RFC 4702).
+@derive(Copy, Eq, Show)
+pub struct ClientFqdnView {
+    pub flags: u8
+    pub rcode1: u8
+    pub rcode2: u8
+    pub domain_span: ByteSpan
+}
+
+@inline(always)
+pub fn ClientFqdnView.flag_n(v: ClientFqdnView) -> bool { (v.flags & 0x08u8) != 0u8 }
+
+@inline(always)
+pub fn ClientFqdnView.flag_e(v: ClientFqdnView) -> bool { (v.flags & 0x04u8) != 0u8 }
+
+@inline(always)
+pub fn ClientFqdnView.flag_o(v: ClientFqdnView) -> bool { (v.flags & 0x02u8) != 0u8 }
+
+@inline(always)
+pub fn ClientFqdnView.flag_s(v: ClientFqdnView) -> bool { (v.flags & 0x01u8) != 0u8 }
+
+pub fn RawOptionV4.as_client_fqdn_view(opt: RawOptionV4, buf: [u8]) -> ClientFqdnView fails { DhcpError } {
+    if opt.val_len < 3u8 {
+        fail .InvalidOptionLength { code: opt.code.to_u16(), expected: 3u16, got: opt.val_len.to_u16() }
+    }
+    ClientFqdnView {
+        flags: buf[opt.val_start],
+        rcode1: buf[opt.val_start + 1u64],
+        rcode2: buf[opt.val_start + 2u64],
+        domain_span: ByteSpan { start: opt.val_start + 3u64, len: (opt.val_len - 3u8).to_u64() },
+    }
+}
+
+/// Zero-copy TLV entry inside DHCPv4 Option 82 Relay Agent Information (RFC 3046).
+@derive(Copy, Eq, Show)
+pub struct RawRelaySubOpt {
+    pub code: u8
+    pub val_start: u64
+    pub val_len: u8
+}
+
+@inline(always)
+pub fn RawRelaySubOpt.value(sub: RawRelaySubOpt, buf: [u8]) -> [u8] from { buf } {
+    buf[sub.val_start..sub.val_start + sub.val_len.to_u64()]
+}
+
+@inline(always)
+pub fn RawRelaySubOpt.as_ipv4(sub: RawRelaySubOpt, buf: [u8]) -> Ipv4Addr fails { DhcpError } {
+    if sub.val_len != 4u8 {
+        fail .InvalidOptionLength { code: sub.code.to_u16(), expected: 4u16, got: sub.val_len.to_u16() }
+    }
+    Ipv4Addr.load_be(buf, sub.val_start)
+}
+
+@inline(always)
+pub fn RawRelaySubOpt.as_u32(sub: RawRelaySubOpt, buf: [u8]) -> u32 fails { DhcpError } {
+    if sub.val_len != 4u8 {
+        fail .InvalidOptionLength { code: sub.code.to_u16(), expected: 4u16, got: sub.val_len.to_u16() }
+    }
+    std.bytes.load_u32_be(buf, sub.val_start)
+}
+
+@inline(always)
+pub fn RawRelaySubOpt.as_u8(sub: RawRelaySubOpt, buf: [u8]) -> u8 fails { DhcpError } {
+    if sub.val_len != 1u8 {
+        fail .InvalidOptionLength { code: sub.code.to_u16(), expected: 1u16, got: sub.val_len.to_u16() }
+    }
+    buf[sub.val_start]
+}
+
+/// Zero-allocation iterator over RFC 3046 Option 82 sub-options.
+@derive(Copy, Eq, Show)
+pub struct RelaySubOptIter {
+    pub pos: u64
+    pub end: u64
+}
+
+pub fn RelaySubOptIter.new(start: u64, len: u64) -> RelaySubOptIter {
+    RelaySubOptIter { pos: start, end: start + len }
+}
+
+@inline(always)
+pub fn RawOptionV4.as_relay_iter(opt: RawOptionV4) -> RelaySubOptIter {
+    RelaySubOptIter { pos: opt.val_start, end: opt.val_start + opt.val_len.to_u64() }
+}
+
+pub fn RelaySubOptIter.next(mut it: RelaySubOptIter, buf: [u8]) -> Option<RawRelaySubOpt> fails { DhcpError } {
+    if it.pos >= it.end {
+        return .None
+    }
+    if it.pos + 2u64 > it.end {
+        fail .UnexpectedEof { offset: it.pos, needed: 2u64 }
+    }
+    let code: u8 = buf[it.pos]
+    let vlen: u8 = buf[it.pos + 1u64]
+    let start: u64 = it.pos + 2u64
+    let vlen_u64: u64 = vlen.to_u64()
+    if start + vlen_u64 > it.end {
+        fail .UnexpectedEof { offset: start, needed: vlen_u64 }
+    }
+    it.pos = start + vlen_u64
+    .Some(RawRelaySubOpt { code, val_start: start, val_len: vlen })
+}
+
+/// Single Classless Static Route entry (RFC 3442 Option 121).
+@derive(Copy, Eq, Show)
+pub struct ClasslessRoute {
+    pub dest: Ipv4Net
+    pub gateway: Ipv4Addr
+}
+
+/// Zero-allocation streaming iterator over RFC 3442 Option 121 compact prefix routes.
+@derive(Copy, Eq, Show)
+pub struct ClasslessRouteIter {
+    pub pos: u64
+    pub end: u64
+}
+
+pub fn ClasslessRouteIter.new(start: u64, len: u64) -> ClasslessRouteIter {
+    ClasslessRouteIter { pos: start, end: start + len }
+}
+
+@inline(always)
+pub fn RawOptionV4.as_classless_routes_iter(opt: RawOptionV4) -> ClasslessRouteIter {
+    ClasslessRouteIter { pos: opt.val_start, end: opt.val_start + opt.val_len.to_u64() }
+}
+
+pub fn ClasslessRouteIter.next(mut it: ClasslessRouteIter, buf: [u8]) -> Option<ClasslessRoute> fails { DhcpError } {
+    if it.pos >= it.end {
+        return .None
+    }
+    let prefix_len: u8 = buf[it.pos]
+    it.pos += 1u64
+    if prefix_len > 32u8 {
+        fail .InvalidPrefixLength { prefix_len }
+    }
+    let sig: u64 = if prefix_len == 0u8 { 0u64 } else { ((prefix_len.to_u64() + 7u64) / 8u64) }
+    if it.pos + sig + 4u64 > it.end {
+        fail .UnexpectedEof { offset: it.pos, needed: sig + 4u64 }
+    }
+    let b0: u8 = if sig >= 1u64 { buf[it.pos] } else { 0u8 }
+    let b1: u8 = if sig >= 2u64 { buf[it.pos + 1u64] } else { 0u8 }
+    let b2: u8 = if sig >= 3u64 { buf[it.pos + 2u64] } else { 0u8 }
+    let b3: u8 = if sig >= 4u64 { buf[it.pos + 3u64] } else { 0u8 }
+    it.pos += sig
+    let gateway: Ipv4Addr = Ipv4Addr.load_be(buf, it.pos)
+    it.pos += 4u64
+    .Some(ClasslessRoute {
+        dest: Ipv4Net { addr: Ipv4Addr.from_octets(b0, b1, b2, b3), prefix_len },
+        gateway,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Owned DHCPv4 Message & Typed Option AST
+// ---------------------------------------------------------------------------
+
+/// Owned RFC 4702 DHCPv4 Client FQDN (Option 81).
+@derive(Eq, Show)
+pub struct ClientFqdnV4 {
+    pub flags: u8
+    pub rcode1: u8
+    pub rcode2: u8
+    pub domain: str
+}
+
+/// Owned RFC 3046 Option 82 Relay Agent Information sub-option.
+@derive(Eq, Show)
+pub enum RelaySubOption {
+    CircuitId(Vec<u8>),
+    RemoteId(Vec<u8>),
+    DocsisDeviceClass(u32),
+    LinkSelection(Ipv4Addr),
+    SubscriberId(Vec<u8>),
+    RelayAgentFlags(u8),
+    ServerIdentifierOverride(Ipv4Addr),
+    Unknown { code: u8, data: Vec<u8> },
+}
+
+/// Typed DHCPv4 option (50+ RFC 2132 / 3046 / 3442 / 4702 options + `Unknown`).
+@derive(Eq, Show)
+pub enum DhcpOptionV4 {
+    SubnetMask(Ipv4Addr),
+    TimeOffset(i32),
+    Router(Vec<Ipv4Addr>),
+    TimeServer(Vec<Ipv4Addr>),
+    NameServer(Vec<Ipv4Addr>),
+    DomainNameServer(Vec<Ipv4Addr>),
+    LogServer(Vec<Ipv4Addr>),
+    Hostname(str),
+    BootFileSize(u16),
+    DomainName(str),
+    SwapServer(Ipv4Addr),
+    RootPath(str),
+    IpForwarding(bool),
+    NonLocalSrcRouting(bool),
+    MaxDatagramSize(u16),
+    DefaultIpTtl(u8),
+    InterfaceMtu(u16),
+    AllSubnetsLocal(bool),
+    BroadcastAddr(Ipv4Addr),
+    RouterSolicitationAddr(Ipv4Addr),
+    ArpCacheTimeout(u32),
+    NisDomain(str),
+    NisServers(Vec<Ipv4Addr>),
+    NtpServers(Vec<Ipv4Addr>),
+    VendorExtensions(Vec<u8>),
+    NetBiosNameServers(Vec<Ipv4Addr>),
+    NetBiosNodeType(u8),
+    RequestedIpAddress(Ipv4Addr),
+    AddressLeaseTime(u32),
+    OptionOverload(u8),
+    MessageType(MessageTypeV4),
+    ServerIdentifier(Ipv4Addr),
+    ParameterRequestList(Vec<u8>),
+    Message(str),
+    MaxMessageSize(u16),
+    Renewal(u32),
+    Rebinding(u32),
+    ClassIdentifier(Vec<u8>),
+    ClientIdentifier(Vec<u8>),
+    TftpServerName(Vec<u8>),
+    BootfileName(Vec<u8>),
+    RapidCommit,
+    ClientFqdn(ClientFqdnV4),
+    RelayAgentInformation(Vec<RelaySubOption>),
+    ClientSystemArch(u16),
+    TimezonePosix(str),
+    TimezoneDb(str),
+    Ipv6OnlyPreferred(u32),
+    CaptivePortal(str),
+    SubnetSelection(Ipv4Addr),
+    DomainSearch(Vec<str>),
+    ClasslessStaticRoute(Vec<ClasslessRoute>),
+    TftpServerAddress(Ipv4Addr),
+    Unknown { code: u8, data: Vec<u8> },
+}
+
+pub fn DhcpOptionV4.code(opt: DhcpOptionV4) -> u8 {
+    match opt {
+        .SubnetMask(_) => OPT4_SUBNET_MASK,
+        .TimeOffset(_) => OPT4_TIME_OFFSET,
+        .Router(_) => OPT4_ROUTER,
+        .TimeServer(_) => OPT4_TIME_SERVER,
+        .NameServer(_) => OPT4_NAME_SERVER,
+        .DomainNameServer(_) => OPT4_DOMAIN_NAME_SERVER,
+        .LogServer(_) => OPT4_LOG_SERVER,
+        .Hostname(_) => OPT4_HOSTNAME,
+        .BootFileSize(_) => OPT4_BOOT_FILE_SIZE,
+        .DomainName(_) => OPT4_DOMAIN_NAME,
+        .SwapServer(_) => OPT4_SWAP_SERVER,
+        .RootPath(_) => OPT4_ROOT_PATH,
+        .IpForwarding(_) => OPT4_IP_FORWARDING,
+        .NonLocalSrcRouting(_) => OPT4_NON_LOCAL_SRC_ROUTING,
+        .MaxDatagramSize(_) => OPT4_MAX_DATAGRAM_SIZE,
+        .DefaultIpTtl(_) => OPT4_DEFAULT_IP_TTL,
+        .InterfaceMtu(_) => OPT4_INTERFACE_MTU,
+        .AllSubnetsLocal(_) => OPT4_ALL_SUBNETS_LOCAL,
+        .BroadcastAddr(_) => OPT4_BROADCAST_ADDR,
+        .RouterSolicitationAddr(_) => OPT4_ROUTER_SOLICITATION_ADDR,
+        .ArpCacheTimeout(_) => OPT4_ARP_CACHE_TIMEOUT,
+        .NisDomain(_) => OPT4_NIS_DOMAIN,
+        .NisServers(_) => OPT4_NIS_SERVERS,
+        .NtpServers(_) => OPT4_NTP_SERVERS,
+        .VendorExtensions(_) => OPT4_VENDOR_EXTENSIONS,
+        .NetBiosNameServers(_) => OPT4_NETBIOS_NAME_SERVERS,
+        .NetBiosNodeType(_) => OPT4_NETBIOS_NODE_TYPE,
+        .RequestedIpAddress(_) => OPT4_REQUESTED_IP_ADDRESS,
+        .AddressLeaseTime(_) => OPT4_ADDRESS_LEASE_TIME,
+        .OptionOverload(_) => OPT4_OPTION_OVERLOAD,
+        .MessageType(_) => OPT4_MESSAGE_TYPE,
+        .ServerIdentifier(_) => OPT4_SERVER_IDENTIFIER,
+        .ParameterRequestList(_) => OPT4_PARAMETER_REQUEST_LIST,
+        .Message(_) => OPT4_MESSAGE,
+        .MaxMessageSize(_) => OPT4_MAX_MESSAGE_SIZE,
+        .Renewal(_) => OPT4_RENEWAL,
+        .Rebinding(_) => OPT4_REBINDING,
+        .ClassIdentifier(_) => OPT4_CLASS_IDENTIFIER,
+        .ClientIdentifier(_) => OPT4_CLIENT_IDENTIFIER,
+        .TftpServerName(_) => OPT4_TFTP_SERVER_NAME,
+        .BootfileName(_) => OPT4_BOOTFILE_NAME,
+        .RapidCommit => OPT4_RAPID_COMMIT,
+        .ClientFqdn(_) => OPT4_CLIENT_FQDN,
+        .RelayAgentInformation(_) => OPT4_RELAY_AGENT_INFO,
+        .ClientSystemArch(_) => OPT4_CLIENT_SYSTEM_ARCH,
+        .TimezonePosix(_) => OPT4_TIMEZONE_POSIX,
+        .TimezoneDb(_) => OPT4_TIMEZONE_DB,
+        .Ipv6OnlyPreferred(_) => OPT4_IPV6_ONLY_PREFERRED,
+        .CaptivePortal(_) => OPT4_CAPTIVE_PORTAL,
+        .SubnetSelection(_) => OPT4_SUBNET_SELECTION,
+        .DomainSearch(_) => OPT4_DOMAIN_SEARCH,
+        .ClasslessStaticRoute(_) => OPT4_CLASSLESS_STATIC_ROUTE,
+        .TftpServerAddress(_) => OPT4_TFTP_SERVER_ADDRESS,
+        .Unknown { code, .. } => code,
+    }
+}
+
+/// Complete owned DHCPv4 message (RFC 2131).
+@derive(Eq)
+pub struct MessageV4 {
+    pub op: Opcode
+    pub htype: HType
+    pub hlen: u8
+    pub hops: u8
+    pub xid: u32
+    pub secs: u16
+    pub flags: FlagsV4
+    pub ciaddr: Ipv4Addr
+    pub yiaddr: Ipv4Addr
+    pub siaddr: Ipv4Addr
+    pub giaddr: Ipv4Addr
+    pub chaddr: [u8; 16]
+    pub sname: Vec<u8>
+    pub file: Vec<u8>
+    pub opts: Vec<DhcpOptionV4>
+}
+
+pub fn MessageV4.new(op: Opcode, xid: u32) -> MessageV4 {
+    MessageV4 {
+        op,
+        htype: .Ethernet,
+        hlen: 0u8,
+        hops: 0u8,
+        xid,
+        secs: 0u16,
+        flags: FlagsV4.unicast(),
+        ciaddr: Ipv4Addr.unspecified(),
+        yiaddr: Ipv4Addr.unspecified(),
+        siaddr: Ipv4Addr.unspecified(),
+        giaddr: Ipv4Addr.unspecified(),
+        chaddr: [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+        sname: [],
+        file: [],
+        opts: [],
+    }
+}
+
+pub fn MessageV4.message_type(msg: MessageV4) -> Option<MessageTypeV4> {
+    let i: u64 = 0u64
+    while i < msg.opts.len() {
+        if msg.opts[i] is .MessageType(mt) {
+            return .Some(mt)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// Owned DHCPv4 Option Decode (with RFC 3396 Concatenation & RFC 2131 Overload)
+// ---------------------------------------------------------------------------
+
+priv fn decode_ipv4_slice(val: [u8], code: u8) -> Ipv4Addr fails { DhcpError } {
+    if val.len() != 4u64 {
+        fail .InvalidOptionLength { code: code.to_u16(), expected: 4u16, got: val.len().to_u16() }
+    }
+    Ipv4Addr.load_be(val, 0u64)
+}
+
+priv fn decode_ipv4_list_slice(val: [u8], code: u8) -> Vec<Ipv4Addr> fails { DhcpError } {
+    let it: Ipv4ListIter = Ipv4ListIter.new(0u64, val.len(), code.to_u16())?
+    let out: Vec<Ipv4Addr> = Vec.with_capacity<Ipv4Addr>(it.count())
+    loop {
+        let .Some(ip) = it.next(val) else { break }
+        out.push(ip)
+    }
+    out
+}
+
+priv fn decode_u32_slice(val: [u8], code: u8) -> u32 fails { DhcpError } {
+    if val.len() != 4u64 {
+        fail .InvalidOptionLength { code: code.to_u16(), expected: 4u16, got: val.len().to_u16() }
+    }
+    std.bytes.load_u32_be(val, 0u64)
+}
+
+priv fn decode_i32_slice(val: [u8], code: u8) -> i32 fails { DhcpError } {
+    if val.len() != 4u64 {
+        fail .InvalidOptionLength { code: code.to_u16(), expected: 4u16, got: val.len().to_u16() }
+    }
+    std.bytes.load_i32_be(val, 0u64)
+}
+
+priv fn decode_u16_slice(val: [u8], code: u8) -> u16 fails { DhcpError } {
+    if val.len() != 2u64 {
+        fail .InvalidOptionLength { code: code.to_u16(), expected: 2u16, got: val.len().to_u16() }
+    }
+    std.bytes.load_u16_be(val, 0u64)
+}
+
+priv fn decode_u8_slice(val: [u8], code: u8) -> u8 fails { DhcpError } {
+    if val.len() != 1u64 {
+        fail .InvalidOptionLength { code: code.to_u16(), expected: 1u16, got: val.len().to_u16() }
+    }
+    val[0u64]
+}
+
+priv fn decode_bool_slice(val: [u8], code: u8) -> bool fails { DhcpError } {
+    let raw: u8 = decode_u8_slice(val, code)?
+    if raw == 0u8 {
+        false
+    } else if raw == 1u8 {
+        true
+    } else {
+        fail .InvalidBool { raw }
+    }
+}
+
+priv fn decode_str_slice(val: [u8]) -> str fails { DhcpError } {
+    std.text.from_utf8_slice(val) catch {
+        std.Malformed { at } => fail .InvalidUtf8 { offset: at },
+    }
+}
+
+priv fn decode_relay_subopts(val: [u8]) -> Vec<RelaySubOption> fails { DhcpError } {
+    let it: RelaySubOptIter = RelaySubOptIter.new(0u64, val.len())
+    let subs: Vec<RelaySubOption> = []
+    loop {
+        let .Some(raw) = it.next(val)? else { break }
+        let sub: RelaySubOption = match raw.code {
+            1u8 => .CircuitId(raw.value(val).to_vec()),
+            2u8 => .RemoteId(raw.value(val).to_vec()),
+            4u8 => .DocsisDeviceClass(raw.as_u32(val)?),
+            5u8 => .LinkSelection(raw.as_ipv4(val)?),
+            6u8 => .SubscriberId(raw.value(val).to_vec()),
+            10u8 => .RelayAgentFlags(raw.as_u8(val)?),
+            11u8 => .ServerIdentifierOverride(raw.as_ipv4(val)?),
+            other => .Unknown { code: other, data: raw.value(val).to_vec() },
+        }
+        subs.push(move sub)
+    }
+    subs
+}
+
+priv fn decode_classless_routes_slice(val: [u8]) -> Vec<ClasslessRoute> fails { DhcpError } {
+    let it: ClasslessRouteIter = ClasslessRouteIter.new(0u64, val.len())
+    let routes: Vec<ClasslessRoute> = []
+    loop {
+        let .Some(r) = it.next(val)? else { break }
+        routes.push(r)
+    }
+    routes
+}
+
+priv fn decode_client_fqdn_v4(val: [u8]) -> ClientFqdnV4 fails { DhcpError } {
+    if val.len() < 3u64 {
+        fail .InvalidOptionLength { code: OPT4_CLIENT_FQDN.to_u16(), expected: 3u16, got: val.len().to_u16() }
+    }
+    let flags: u8 = val[0u64]
+    let rcode1: u8 = val[1u64]
+    let rcode2: u8 = val[2u64]
+    let tail: [u8] = val[3u64..val.len()]
+    let domain: str = if (flags & 0x04u8) != 0u8 {
+        if tail.len() == 0u64 {
+            ""
+        } else {
+            let pair: (str, u64) = decode_domain_name_at(tail, 0u64, false)?
+            pair.0
+        }
+    } else {
+        decode_str_slice(tail)?
+    }
+    ClientFqdnV4 { flags, rcode1, rcode2, domain }
+}
+
+/// Decodes a typed `DhcpOptionV4` from an option code and reassembled payload slice.
+pub fn decode_option_v4(code: u8, val: [u8]) -> DhcpOptionV4 fails { DhcpError } {
+    match code {
+        1u8 => .SubnetMask(decode_ipv4_slice(val, code)?),
+        2u8 => .TimeOffset(decode_i32_slice(val, code)?),
+        3u8 => .Router(decode_ipv4_list_slice(val, code)?),
+        4u8 => .TimeServer(decode_ipv4_list_slice(val, code)?),
+        5u8 => .NameServer(decode_ipv4_list_slice(val, code)?),
+        6u8 => .DomainNameServer(decode_ipv4_list_slice(val, code)?),
+        7u8 => .LogServer(decode_ipv4_list_slice(val, code)?),
+        12u8 => .Hostname(decode_str_slice(val)?),
+        13u8 => .BootFileSize(decode_u16_slice(val, code)?),
+        15u8 => .DomainName(decode_str_slice(val)?),
+        16u8 => .SwapServer(decode_ipv4_slice(val, code)?),
+        17u8 => .RootPath(decode_str_slice(val)?),
+        19u8 => .IpForwarding(decode_bool_slice(val, code)?),
+        20u8 => .NonLocalSrcRouting(decode_bool_slice(val, code)?),
+        22u8 => .MaxDatagramSize(decode_u16_slice(val, code)?),
+        23u8 => .DefaultIpTtl(decode_u8_slice(val, code)?),
+        26u8 => .InterfaceMtu(decode_u16_slice(val, code)?),
+        27u8 => .AllSubnetsLocal(decode_bool_slice(val, code)?),
+        28u8 => .BroadcastAddr(decode_ipv4_slice(val, code)?),
+        32u8 => .RouterSolicitationAddr(decode_ipv4_slice(val, code)?),
+        35u8 => .ArpCacheTimeout(decode_u32_slice(val, code)?),
+        40u8 => .NisDomain(decode_str_slice(val)?),
+        41u8 => .NisServers(decode_ipv4_list_slice(val, code)?),
+        42u8 => .NtpServers(decode_ipv4_list_slice(val, code)?),
+        43u8 => .VendorExtensions(val.to_vec()),
+        44u8 => .NetBiosNameServers(decode_ipv4_list_slice(val, code)?),
+        46u8 => .NetBiosNodeType(decode_u8_slice(val, code)?),
+        50u8 => .RequestedIpAddress(decode_ipv4_slice(val, code)?),
+        51u8 => .AddressLeaseTime(decode_u32_slice(val, code)?),
+        52u8 => .OptionOverload(decode_u8_slice(val, code)?),
+        53u8 => .MessageType(MessageTypeV4.from_u8(decode_u8_slice(val, code)?)),
+        54u8 => .ServerIdentifier(decode_ipv4_slice(val, code)?),
+        55u8 => .ParameterRequestList(val.to_vec()),
+        56u8 => .Message(decode_str_slice(val)?),
+        57u8 => .MaxMessageSize(decode_u16_slice(val, code)?),
+        58u8 => .Renewal(decode_u32_slice(val, code)?),
+        59u8 => .Rebinding(decode_u32_slice(val, code)?),
+        60u8 => .ClassIdentifier(val.to_vec()),
+        61u8 => .ClientIdentifier(val.to_vec()),
+        66u8 => .TftpServerName(val.to_vec()),
+        67u8 => .BootfileName(val.to_vec()),
+        80u8 => {
+            if val.len() != 0u64 {
+                fail .InvalidOptionLength { code: 80u16, expected: 0u16, got: val.len().to_u16() }
+            }
+            .RapidCommit
+        },
+        81u8 => .ClientFqdn(decode_client_fqdn_v4(val)?),
+        82u8 => .RelayAgentInformation(decode_relay_subopts(val)?),
+        93u8 => .ClientSystemArch(decode_u16_slice(val, code)?),
+        100u8 => .TimezonePosix(decode_str_slice(val)?),
+        101u8 => .TimezoneDb(decode_str_slice(val)?),
+        108u8 => .Ipv6OnlyPreferred(decode_u32_slice(val, code)?),
+        114u8 => .CaptivePortal(decode_str_slice(val)?),
+        118u8 => .SubnetSelection(decode_ipv4_slice(val, code)?),
+        119u8 => .DomainSearch(decode_domain_list(val, true)?),
+        121u8 => .ClasslessStaticRoute(decode_classless_routes_slice(val)?),
+        150u8 => .TftpServerAddress(decode_ipv4_slice(val, code)?),
+        other => .Unknown { code: other, data: val.to_vec() },
+    }
+}
+
+priv struct RawAccV4 {
+    pub code: u8
+    pub data: std.bytes.Bytes
+}
+
+priv fn collect_v4_stream(
+    buf: [u8],
+    start: u64,
+    end: u64,
+    mut acc: Vec<RawAccV4>,
+) fails { DhcpError } {
+    let it: OptionIterV4 = OptionIterV4.new(start, end)
+    loop {
+        let .Some(raw) = it.next(buf)? else { break }
+        let chunk: [u8] = raw.value(buf)
+        // RFC 3396: concatenate multiple occurrences of the same option code in order
+        let found: bool = false
+        let i: u64 = 0u64
+        while i < acc.len() {
+            if acc[i].code == raw.code {
+                acc[i].data.push_bytes(chunk)
+                found = true
+                break
+            }
+            i += 1u64
+        }
+        if !found {
+            let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(chunk.len())
+            b.push_bytes(chunk)
+            acc.push(RawAccV4 { code: raw.code, data: move b })
+        }
+    }
+}
+
+/// Decodes a complete DHCPv4 packet (header, magic cookie, RFC 3396 option concatenation,
+/// and RFC 2131 Option 52 Option Overload for `file` and `sname`).
+pub fn decode_v4(buf: [u8]) -> MessageV4 fails { DhcpError } {
+    let hdr: HeaderV4 = parse_header_v4(buf)?
+    let acc: Vec<RawAccV4> = []
+    collect_v4_stream(buf, V4_FIXED_LEN, buf.len(), mut acc)?
+
+    // Check Option 52 (Option Overload): bit 0 = file, bit 1 = sname
+    let overload: u8 = 0u8
+    let k: u64 = 0u64
+    while k < acc.len() {
+        if acc[k].code == OPT4_OPTION_OVERLOAD {
+            overload = decode_u8_slice(acc[k].data.view_of(), OPT4_OPTION_OVERLOAD)?
+            break
+        }
+        k += 1u64
+    }
+    if (overload & 1u8) != 0u8 {
+        collect_v4_stream(buf, V4_FILE_OFFSET, V4_FILE_OFFSET + V4_FILE_LEN, mut acc)?
+    }
+    if (overload & 2u8) != 0u8 {
+        collect_v4_stream(buf, V4_SNAME_OFFSET, V4_SNAME_OFFSET + V4_SNAME_LEN, mut acc)?
+    }
+
+    let sname: Vec<u8> = if (overload & 2u8) != 0u8 { [] } else { hdr.sname_view(buf).to_vec() }
+    let file: Vec<u8> = if (overload & 1u8) != 0u8 { [] } else { hdr.file_view(buf).to_vec() }
+
+    let opts: Vec<DhcpOptionV4> = Vec.with_capacity<DhcpOptionV4>(acc.len())
+    let i: u64 = 0u64
+    while i < acc.len() {
+        let opt: DhcpOptionV4 = decode_option_v4(acc[i].code, acc[i].data.view_of())?
+        opts.push(move opt)
+        i += 1u64
+    }
+
+    MessageV4 {
+        op: hdr.op,
+        htype: hdr.htype,
+        hlen: hdr.hlen,
+        hops: hdr.hops,
+        xid: hdr.xid,
+        secs: hdr.secs,
+        flags: hdr.flags,
+        ciaddr: hdr.ciaddr,
+        yiaddr: hdr.yiaddr,
+        siaddr: hdr.siaddr,
+        giaddr: hdr.giaddr,
+        chaddr: hdr.chaddr,
+        sname,
+        file,
+        opts,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DHCPv4 Encoding (`encode_v4_into`, `encode_v4`) with RFC 3396 Long Options
+// ---------------------------------------------------------------------------
+
+priv fn push_tlv_v4_chunks(code: u8, payload: [u8], mut out: std.bytes.Bytes) {
+    let n: u64 = payload.len()
+    if n == 0u64 {
+        out.push_byte(code)
+        out.push_byte(0u8)
+        return ()
+    }
+    let off: u64 = 0u64
+    while off < n {
+        let rem: u64 = n - off
+        let chunk_len: u64 = if rem > 255u64 { 255u64 } else { rem }
+        out.push_byte(code)
+        out.push_byte(chunk_len.to_u8())
+        out.push_bytes(payload[off..off + chunk_len])
+        off += chunk_len
+    }
+}
+
+priv fn push_tlv_v4_str(code: u8, s: str, mut out: std.bytes.Bytes) {
+    let n: u64 = s.len()
+    if n == 0u64 {
+        out.push_byte(code)
+        out.push_byte(0u8)
+        return ()
+    }
+    let off: u64 = 0u64
+    while off < n {
+        let rem: u64 = n - off
+        let chunk_len: u64 = if rem > 255u64 { 255u64 } else { rem }
+        out.push_byte(code)
+        out.push_byte(chunk_len.to_u8())
+        out.push_str_range(s, off, chunk_len)
+        off += chunk_len
+    }
+}
+
+priv fn push_tlv_v4_ipv4_list(code: u8, ips: Vec<Ipv4Addr>, mut out: std.bytes.Bytes) {
+    // 63 * 4 = 252 <= 255 per RFC 3396 chunk
+    let n: u64 = ips.len()
+    let off: u64 = 0u64
+    while off < n {
+        let rem: u64 = n - off
+        let cnt: u64 = if rem > 63u64 { 63u64 } else { rem }
+        out.push_byte(code)
+        out.push_byte((cnt * 4u64).to_u8())
+        let j: u64 = 0u64
+        while j < cnt {
+            ips[off + j].push_be(mut out)
+            j += 1u64
+        }
+        off += cnt
+    }
+}
+
+priv fn encode_option_v4_into(opt: DhcpOptionV4, mut out: std.bytes.Bytes) fails { DhcpError } {
+    let code: u8 = opt.code()
+    match opt {
+        .SubnetMask(ip)
+        | .SwapServer(ip)
+        | .BroadcastAddr(ip)
+        | .RouterSolicitationAddr(ip)
+        | .RequestedIpAddress(ip)
+        | .ServerIdentifier(ip)
+        | .SubnetSelection(ip)
+        | .TftpServerAddress(ip) => {
+            out.push_byte(code)
+            out.push_byte(4u8)
+            ip.push_be(mut out)
+        },
+        .TimeOffset(v) => {
+            out.push_byte(code)
+            out.push_byte(4u8)
+            out.push_u32_be(v.to_u32())
+        },
+        .Router(ips)
+        | .TimeServer(ips)
+        | .NameServer(ips)
+        | .DomainNameServer(ips)
+        | .LogServer(ips)
+        | .NisServers(ips)
+        | .NtpServers(ips)
+        | .NetBiosNameServers(ips) => push_tlv_v4_ipv4_list(code, ips, mut out),
+        .Hostname(s)
+        | .DomainName(s)
+        | .RootPath(s)
+        | .NisDomain(s)
+        | .Message(s)
+        | .TimezonePosix(s)
+        | .TimezoneDb(s)
+        | .CaptivePortal(s) => push_tlv_v4_str(code, s, mut out),
+        .BootFileSize(v)
+        | .MaxDatagramSize(v)
+        | .InterfaceMtu(v)
+        | .MaxMessageSize(v)
+        | .ClientSystemArch(v) => {
+            out.push_byte(code)
+            out.push_byte(2u8)
+            out.push_u16_be(v)
+        },
+        .IpForwarding(b)
+        | .NonLocalSrcRouting(b)
+        | .AllSubnetsLocal(b) => {
+            out.push_byte(code)
+            out.push_byte(1u8)
+            out.push_byte(if b { 1u8 } else { 0u8 })
+        },
+        .DefaultIpTtl(v) | .NetBiosNodeType(v) | .OptionOverload(v) => {
+            out.push_byte(code)
+            out.push_byte(1u8)
+            out.push_byte(v)
+        },
+        .ArpCacheTimeout(v)
+        | .AddressLeaseTime(v)
+        | .Renewal(v)
+        | .Rebinding(v)
+        | .Ipv6OnlyPreferred(v) => {
+            out.push_byte(code)
+            out.push_byte(4u8)
+            out.push_u32_be(v)
+        },
+        .MessageType(mt) => {
+            out.push_byte(code)
+            out.push_byte(1u8)
+            out.push_byte(mt.to_u8())
+        },
+        .VendorExtensions(bytes)
+        | .ParameterRequestList(bytes)
+        | .ClassIdentifier(bytes)
+        | .ClientIdentifier(bytes)
+        | .TftpServerName(bytes)
+        | .BootfileName(bytes) => push_tlv_v4_chunks(code, bytes.view_of(), mut out),
+        .RapidCommit => {
+            out.push_byte(code)
+            out.push_byte(0u8)
+        },
+        .ClientFqdn(fqdn) => {
+            let tmp: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+            tmp.push_byte(fqdn.flags)
+            tmp.push_byte(fqdn.rcode1)
+            tmp.push_byte(fqdn.rcode2)
+            if (fqdn.flags & 0x04u8) != 0u8 {
+                if fqdn.domain.len() > 0u64 {
+                    encode_domain_name_into(fqdn.domain, mut tmp)?
+                }
+            } else {
+                tmp.push_str(fqdn.domain)
+            }
+            push_tlv_v4_chunks(code, tmp.view_of(), mut out)
+        },
+        .RelayAgentInformation(subs) => {
+            let tmp: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+            let i: u64 = 0u64
+            while i < subs.len() {
+                match subs[i] {
+                    .CircuitId(d) => {
+                        if d.len() > 255u64 { fail .OptionTooLarge { code: 82u16, len: d.len() } }
+                        tmp.push_byte(RELAY4_CIRCUIT_ID)
+                        tmp.push_byte(d.len().to_u8())
+                        tmp.push_bytes(d.view_of())
+                    },
+                    .RemoteId(d) => {
+                        if d.len() > 255u64 { fail .OptionTooLarge { code: 82u16, len: d.len() } }
+                        tmp.push_byte(RELAY4_REMOTE_ID)
+                        tmp.push_byte(d.len().to_u8())
+                        tmp.push_bytes(d.view_of())
+                    },
+                    .DocsisDeviceClass(v) => {
+                        tmp.push_byte(RELAY4_DOCSIS_DEVICE_CLASS)
+                        tmp.push_byte(4u8)
+                        tmp.push_u32_be(v)
+                    },
+                    .LinkSelection(ip) => {
+                        tmp.push_byte(RELAY4_LINK_SELECTION)
+                        tmp.push_byte(4u8)
+                        ip.push_be(mut tmp)
+                    },
+                    .SubscriberId(d) => {
+                        if d.len() > 255u64 { fail .OptionTooLarge { code: 82u16, len: d.len() } }
+                        tmp.push_byte(RELAY4_SUBSCRIBER_ID)
+                        tmp.push_byte(d.len().to_u8())
+                        tmp.push_bytes(d.view_of())
+                    },
+                    .RelayAgentFlags(fl) => {
+                        tmp.push_byte(RELAY4_RELAY_AGENT_FLAGS)
+                        tmp.push_byte(1u8)
+                        tmp.push_byte(fl)
+                    },
+                    .ServerIdentifierOverride(ip) => {
+                        tmp.push_byte(RELAY4_SERVER_ID_OVERRIDE)
+                        tmp.push_byte(4u8)
+                        ip.push_be(mut tmp)
+                    },
+                    .Unknown { code: sc, data: d } => {
+                        if d.len() > 255u64 { fail .OptionTooLarge { code: 82u16, len: d.len() } }
+                        tmp.push_byte(sc)
+                        tmp.push_byte(d.len().to_u8())
+                        tmp.push_bytes(d.view_of())
+                    },
+                }
+                i += 1u64
+            }
+            push_tlv_v4_chunks(code, tmp.view_of(), mut out)
+        },
+        .DomainSearch(names) => {
+            let tmp: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+            encode_domain_list_into(names, mut tmp)?
+            push_tlv_v4_chunks(code, tmp.view_of(), mut out)
+        },
+        .ClasslessStaticRoute(routes) => {
+            let tmp: std.bytes.Bytes = std.bytes.Bytes.with_capacity(routes.len() * 9u64)
+            let i: u64 = 0u64
+            while i < routes.len() {
+                let r: ClasslessRoute = routes[i]
+                if r.dest.prefix_len > 32u8 {
+                    fail .InvalidPrefixLength { prefix_len: r.dest.prefix_len }
+                }
+                let sig: u64 = r.dest.significant_octets().to_u64()
+                let oct: [u8; 4] = r.dest.addr.to_octets()
+                tmp.push_byte(r.dest.prefix_len)
+                let j: u64 = 0u64
+                while j < sig {
+                    tmp.push_byte(oct[j])
+                    j += 1u64
+                }
+                r.gateway.push_be(mut tmp)
+                i += 1u64
+            }
+            push_tlv_v4_chunks(code, tmp.view_of(), mut out)
+        },
+        .Unknown { code: uc, data } => push_tlv_v4_chunks(uc, data.view_of(), mut out),
+    }
+}
+
+priv fn push_padded_field(src: [u8], width: u64, mut out: std.bytes.Bytes) fails { DhcpError } {
+    if src.len() > width {
+        fail .FieldTooLarge { max_len: width, got: src.len() }
+    }
+    out.push_bytes(src)
+    let pad: u64 = width - src.len()
+    let i: u64 = 0u64
+    while i < pad {
+        out.push_byte(0u8)
+        i += 1u64
+    }
+}
+
+/// Encodes a DHCPv4 `MessageV4` into an existing `std.bytes.Bytes` buffer.
+pub fn encode_v4_into(msg: MessageV4, mut out: std.bytes.Bytes) fails { DhcpError } {
+    if msg.hlen > 16u8 {
+        fail .InvalidHlen { hlen: msg.hlen }
+    }
+    out.reserve(300u64)
+    out.push_byte(msg.op.to_u8())
+    out.push_byte(msg.htype.to_u8())
+    out.push_byte(msg.hlen)
+    out.push_byte(msg.hops)
+    out.push_u32_be(msg.xid)
+    out.push_u16_be(msg.secs)
+    out.push_u16_be(msg.flags.raw)
+    msg.ciaddr.push_be(mut out)
+    msg.yiaddr.push_be(mut out)
+    msg.siaddr.push_be(mut out)
+    msg.giaddr.push_be(mut out)
+    out.push_bytes(msg.chaddr)
+    push_padded_field(msg.sname.view_of(), V4_SNAME_LEN, mut out)?
+    push_padded_field(msg.file.view_of(), V4_FILE_LEN, mut out)?
+    out.push_u32_be(V4_MAGIC_COOKIE)
+
+    if !msg.opts.is_empty() {
+        let i: u64 = 0u64
+        while i < msg.opts.len() {
+            encode_option_v4_into(msg.opts[i], mut out)?
+            i += 1u64
+        }
+        out.push_byte(OPT4_END)
+    }
+}
+
+/// Encodes a DHCPv4 `MessageV4` into a newly allocated `Vec<u8>`.
+pub fn encode_v4(msg: MessageV4) -> Vec<u8> fails { DhcpError } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(320u64)
+    encode_v4_into(msg, mut out)?
+    out.into_vec()
+}
