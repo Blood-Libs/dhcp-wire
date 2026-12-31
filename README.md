@@ -1,5 +1,9 @@
 # `dhcp_wire` (`Blood-Libs/dhcp-wire`)
 
+<!-- blood-libs:install:start -->
+> **Install (Blood `v0.0.26`):** `blood pkg add github:Blood-Libs/dhcp-wire@v0.1.0 --name dhcp_wire` · Pure Blood (`caps: []`, `0 unsafe`, native + freestanding `wasm32-unknown-unknown`).
+<!-- blood-libs:install:end -->
+
 Pure Blood (`v0.0.26`) binary wire codec for **DHCPv4** (RFC 2131 / 2132 / 3046 / 3396 / 3442 / 4702)
 and **DHCPv6** (RFC 8415 / 3646 / 3633), featuring zero-allocation streaming option iterators and full
 typed owned message encoders/decoders.
@@ -114,6 +118,27 @@ blood check
 blood test --engine vm
 blood lint
 ```
+
+<!-- blood-libs:benchmarks:start -->
+## Benchmarks (Blood `v0.0.26` / pkg `v0.1.0` vs Rust `1.101`)
+
+Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/`wasm-ld` 18.1.3, `rustc 1.101.0`, Node.js v22.24.0 V8, `wasm-opt` 108, `gzip -9 -n`) against `dhcproto` 0.15.0 + `critical-section` 1 using identical fixtures, identical FNV-1a 64-bit output checksums (`16669610714363292071`), ABBA interleaving, and `5×` liveness gates. Full harness and all 140 libraries: [`Blood-Libs/benchmarks`](https://github.com/Blood-Libs/benchmarks).
+
+**Workload:** 136-dhcp-wire Benchmark Workload (DHCPv4 RFC 2131/2132/3046 & DHCPv6 RFC 8415 Wire Decode)
+
+| Metric | Blood `v0.0.26` (`0 unsafe`) | Rust `1.101` (`lto=fat`) | Comparison |
+|---|---:|---:|---|
+| **Native x86_64 speed** (median, 15 ABBA) | 0.058 ms/call | 0.190 ms/call | **Blood 3.26× faster** |
+| **Native Peak RSS** (`/usr/bin/time -v`) | 1872 KiB | 2432 KiB | -23% |
+| **Native ELF binary** (stripped release) | 152.2 KiB | 370.5 KiB | -59% |
+| **Release build time** (cold) | 1.8s | 11.5s | 6.4× faster Blood build |
+| **WASM32 speed** (Node V8, 0 host imports) | 0.064 ms/call | 0.389 ms/call | **Blood 6.09× faster** |
+| **WASM32 `speed` size** (raw / `gzip -9 -n`) | 17.8 KiB / **6.4 KiB** | 97.6 KiB / 31.5 KiB | -80% gzip |
+| **WASM32 `size + wasm-opt -Oz`** (raw / gz) | 13.8 KiB / **6.3 KiB** | 84.9 KiB / 31.0 KiB | -80% gzip |
+| **Native LLVM test suite** (`--engine native`) | `ok listed=0 picked=29 executed=29 passed=29 failed=0 skipped=0 refused=0` (1.53s) | — | 0 failed, 0 refused |
+
+> **Honest note:** **Blood is 3.26× faster natively** (`0.058 ms` vs `0.190 ms`) and **Blood is 6.09× faster in WASM32** (-80% `Oz` gz), with `0 unsafe`, `caps: []`, -59% native ELF, and -23% Peak RSS.
+<!-- blood-libs:benchmarks:end -->
 
 ## License & Credits
 
