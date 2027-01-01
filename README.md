@@ -1,8 +1,18 @@
 # `dhcp_wire` (`Blood-Libs/dhcp-wire`)
 
-<!-- blood-libs:install:start -->
-> **Install (Blood `v0.0.26`):** `blood pkg add github:Blood-Libs/dhcp-wire@v0.1.0 --name dhcp_wire` · Pure Blood (`caps: []`, `0 unsafe`, native + freestanding `wasm32-unknown-unknown`).
-<!-- blood-libs:install:end -->
+<!-- blood-libs:header:start -->
+<p align="left"><a href="https://github.com/Blood-Libs/dhcp-wire/actions/workflows/ci.yml"><img src="https://github.com/Blood-Libs/dhcp-wire/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/blood-v0026.svg" alt="Blood v0.0.26"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/caps-empty.svg" alt="caps: []"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/unsafe-zero.svg" alt="0 unsafe"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/wasm-freestanding.svg" alt="wasm32 0 imports"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/license-mit.svg" alt="MIT"></p>
+
+> **Install (`Blood v0.0.26`):** `blood pkg add github:Blood-Libs/dhcp-wire@v0.1.0 --name dhcp_wire`
+> **Docs & Benchmarks:** [blood-libs.github.io/dhcp-wire/](https://blood-libs.github.io/dhcp-wire/) · **Catalog:** [Blood-Libs Catalog](https://github.com/Blood-Libs/.github/blob/main/CATALOG.md) · **All 340 benchmarks:** [Blood-Libs/benchmarks](https://github.com/Blood-Libs/benchmarks) · **Category:** Core, Math & Systems
+
+| Target | Blood `v0.0.26` | Rust `1.101` | Delta |
+|---|---:|---:|---|
+| Native x86_64 | 0.058 ms | 0.190 ms | **Blood 3.26× faster** |
+| WASM32 `Oz` gz | 6.3 KiB | 31.0 KiB | -80% |
+| Native ELF / RSS | 152.2 KiB / 1872 KiB | 370.5 KiB / 2432 KiB | -59% ELF |
+| LLVM Tests | 29/29 passed (1.53s) | N/A | `0 failed` |
+<!-- blood-libs:header:end -->
 
 Pure Blood (`v0.0.26`) binary wire codec for **DHCPv4** (RFC 2131 / 2132 / 3046 / 3396 / 3442 / 4702)
 and **DHCPv6** (RFC 8415 / 3646 / 3633), featuring zero-allocation streaming option iterators and full
