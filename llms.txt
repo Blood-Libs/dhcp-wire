@@ -1,0 +1,25 @@
+# dhcp-wire (Blood-Libs)
+
+> Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc RFC 2131/2132/3046/3442/8415 DHCPv4 & DHCPv6 binary wire codec (50+ v4 options, Relay Agent Option 82, DUID, IA_NA/IA_PD & nested Relay)
+
+- Version: v0.1.0
+- Package name: dhcp_wire
+- Install: `blood pkg add github:Blood-Libs/dhcp-wire@v0.1.0 --name dhcp_wire`
+- License: MIT
+- Purity: caps: [], 0 unsafe, freestanding wasm32-unknown-unknown
+- Category: Wire & Network Protocols
+- Repository: https://github.com/Blood-Libs/dhcp-wire
+- Docs: https://blood-libs.github.io/dhcp-wire/
+- Benchmarks: https://blood-libs.github.io/benchmarks/
+
+## Benchmark Summary (vs Rust 1.101, Ryzen 9 9950X3D)
+- Native x86_64: Blood 0.058 ms vs Rust 0.190 ms (3.26x Rust/Blood)
+- WASM32: Blood 0.064 ms vs Rust 0.389 ms
+- Native ELF: Blood 152.2 KiB vs Rust 370.5 KiB (-59%)
+- Peak RSS: Blood 1872 KiB vs Rust 2432 KiB (-23%)
+
+## Modules (4 source files, 4614 LOC, 21 pub fn)
+- `error.blood` (40 LOC, 0 pub fn, 1 pub types)
+- `types.blood` (498 LOC, 4 pub fn, 9 pub types)
+- `v4.blood` (1489 LOC, 6 pub fn, 89 pub types)
+- `v6.blood` (1203 LOC, 11 pub fn, 59 pub types)
